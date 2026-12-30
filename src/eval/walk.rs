@@ -886,26 +886,37 @@ fn kept_call(part: &Part, node: &Expr, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Opti
         return None;
     }
     let (params, body) = ctx.defs.get(name)?;
-    kept_body(part, (params, body), args, (ctx.defs, ctx.defs))
+    let grows =
+        || args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, ctx.defs);
+    kept_body(part, (params, body), args, (ctx.defs, ctx.defs), grows)
+}
+
+/// Whether `arg` of a recursive call is an operation on names, which would nest one level deeper
+/// at each call that is kept for every state: the names have no value there.
+fn grows_when_kept(arg: &Expr) -> bool {
+    is_operation(arg) && !names_nothing(arg) && is_plain_operation(arg, &|_| true)
 }
 
 /// The body of an operator with `args`, the arguments of the call `part`, in place of its
-/// parameters, if it can be the same in every state. `defs` are the definitions the arguments
+/// parameters, if it can be the same in every state and the arguments do not grow with each
+/// call, as `grows` tells. `defs` are the definitions the arguments
 /// are evaluated in and those of the body.
 fn kept_body(
     part: &Part,
     (params, body): (&[Arc<str>], &Arc<Expr>),
     args: &[Expr],
     defs: (&Definitions, &Definitions),
+    grows: impl FnOnce() -> bool,
 ) -> Option<Rc<Expr>> {
     let expand = || {
-        if !is_free_of_let_instances(params, body, args)
+        if grows()
+            || !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
         {
             return None;
         }
-        let subs: Vec<(Arc<str>, Expr)> =
-            params.iter().cloned().zip(args.iter().cloned()).collect();
+        let args = args.iter().map(|arg| number_or_written(arg, defs.0));
+        let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args).collect();
         Some(Expansion::Body(Rc::new(substitute_expr(body, &subs))))
     };
     match part.expansion(expand)? {
@@ -1663,7 +1674,7 @@ fn walk_qualified_call(
     };
     let kept = part
         .filter(|_| matches!(instance_expr, Expr::Var(_)) && !args.iter().any(is_kept_apart))
-        .and_then(|part| kept_body(part, (&params, &body), args, defs));
+        .and_then(|part| kept_body(part, (&params, &body), args, defs, || false));
     if let Some(bound) = kept {
         return in_call(None, args, part, env, run, |env, run| {
             walk_instance_operator(&bound, constant.as_ref(), cont, env, &sub_ctx, run)
@@ -1734,7 +1745,8 @@ fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
 /// the call replaced by its value when `name` calls itself: the call can be inside an
 /// earlier call of `name`, and the body defines the `LET` operator again, with other values
 /// of the names it reads. An argument whose parameter the body primes, or that has no value
-/// here, stays an expression.
+/// here, stays an expression. Of the other arguments, an operation on what has a value here
+/// is replaced by its value, so that `n - 1` does not grow with the depth of the recursion.
 fn arguments_of_recursion<'a>(
     name: &Arc<str>,
     params: &[Arc<str>],
@@ -1748,7 +1760,26 @@ fn arguments_of_recursion<'a>(
     let is_recursive =
         args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
     if !is_recursive {
-        return arguments_of_call(params, body, args, env, (defs, defs));
+        let args = arguments_of_call(params, body, args, env, (defs, defs));
+        if !args.iter().any(is_operation) {
+            return args;
+        }
+        let calls_itself =
+            args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, defs);
+        let valued = args.iter().zip(params).map(|(arg, param)| {
+            let has_one_value = names_nothing(arg)
+                || calls_itself
+                    && is_operation(arg)
+                    && is_plain_operation(arg, &|name| {
+                        env.contains_key(name) || is_plain_definition(name, defs)
+                    })
+                    && !super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
+            match has_one_value {
+                true => valued(arg, env, defs),
+                false => arg.clone(),
+            }
+        });
+        return Cow::Owned(valued.collect());
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
         let is_expression = !uses_local(arg)
@@ -1761,6 +1792,113 @@ fn arguments_of_recursion<'a>(
         }
     });
     Cow::Owned(valued.collect())
+}
+
+/// The value of an `arg` that names nothing, any other as it is written.
+fn number_or_written(arg: &Expr, defs: &Definitions) -> Expr {
+    Some(arg)
+        .filter(|arg| names_nothing(arg))
+        .map_or_else(|| arg.clone(), |arg| valued(arg, &mut Env::new(), defs))
+}
+
+/// `arg` as its value, or as it is written when it has none. TLC does not list an interval, a
+/// function, a filter or a map before something needs all of it, so an interval keeps the
+/// values of its bounds, and the others stay expressions.
+fn valued(arg: &Expr, env: &mut Env, defs: &Definitions) -> Expr {
+    let pair = |build: fn(Box<Expr>, Box<Expr>) -> Expr, l: &Expr, r: &Expr, env: &mut Env| {
+        let left = valued(l, env, defs);
+        build(Box::new(left), Box::new(valued(r, env, defs)))
+    };
+    match arg {
+        _ if !is_listed_late(arg) => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+        Expr::SetRange(l, r) => pair(Expr::SetRange, l, r, env),
+        Expr::Union(l, r) => pair(Expr::Union, l, r, env),
+        Expr::Intersect(l, r) => pair(Expr::Intersect, l, r, env),
+        Expr::SetMinus(l, r) => pair(Expr::SetMinus, l, r, env),
+        Expr::If(condition, then_branch, else_branch) => match eval(condition, env, defs) {
+            Ok(Value::Bool(true)) => valued(then_branch, env, defs),
+            Ok(Value::Bool(false)) => valued(else_branch, env, defs),
+            _ => arg.clone(),
+        },
+        _ => arg.clone(),
+    }
+}
+
+/// Whether the value of `arg` can be an interval, a function, a filter or a map as written, or
+/// have one as a part.
+fn is_listed_late(arg: &Expr) -> bool {
+    crate::lazy_value::one_level(|| match arg {
+        Expr::SetRange(..) | Expr::FnDef(..) | Expr::SetFilter(..) | Expr::SetMap(..) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
+            is_listed_late(l) || is_listed_late(r)
+        }
+        Expr::Concat(l, r) | Expr::Append(l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::If(_, l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::SetEnum(parts) | Expr::TupleLit(parts) => parts.iter().any(is_listed_late),
+        _ => false,
+    })
+}
+
+/// Whether `arg` is an operation on numbers written out, so that it has one value wherever it
+/// is evaluated.
+fn names_nothing(arg: &Expr) -> bool {
+    is_operation(arg) && is_plain_operation(arg, &|_| false)
+}
+
+fn is_operation(arg: &Expr) -> bool {
+    !matches!(arg, Expr::Lit(_) | Expr::Var(_))
+}
+
+/// Whether `name` is a definition without parameters that primes nothing, makes no random
+/// choice and has no side effect, so that it has one value in a state.
+fn is_plain_definition(name: &Arc<str>, defs: &Definitions) -> bool {
+    defs.get(name).is_some_and(|(params, body)| {
+        params.is_empty()
+            && !contains_prime_ref(body, defs)
+            && !super::search_reads::uses_run_dependent_builtin(body, defs)
+    })
+}
+
+/// Whether `expr` only computes with literals and the names that `has_value` accepts, by
+/// operators on numbers, Booleans, sets, sequences and functions without a prime or a call.
+fn is_plain_operation(expr: &Expr, has_value: &dyn Fn(&Arc<str>) -> bool) -> bool {
+    crate::lazy_value::one_level(|| {
+        let is_part = |part: &Expr| is_plain_operation(part, has_value);
+        match expr {
+            Expr::Lit(_) => true,
+            Expr::Var(name) => has_value(name),
+            Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) => is_part(l) && is_part(r),
+            Expr::Div(l, r) | Expr::Mod(l, r) | Expr::Exp(l, r) => is_part(l) && is_part(r),
+            Expr::Eq(l, r) | Expr::Neq(l, r) => is_part(l) && is_part(r),
+            Expr::Lt(l, r) | Expr::Le(l, r) => is_part(l) && is_part(r),
+            Expr::Gt(l, r) | Expr::Ge(l, r) => is_part(l) && is_part(r),
+            Expr::And(l, r) | Expr::Or(l, r) => is_part(l) && is_part(r),
+            Expr::Implies(l, r) | Expr::Equiv(l, r) => is_part(l) && is_part(r),
+            Expr::In(l, r) | Expr::NotIn(l, r) | Expr::Subset(l, r) => is_part(l) && is_part(r),
+            Expr::Union(l, r) | Expr::Intersect(l, r) => is_part(l) && is_part(r),
+            Expr::SetMinus(l, r) | Expr::SetRange(l, r) => is_part(l) && is_part(r),
+            Expr::Concat(l, r) | Expr::Append(l, r) => is_part(l) && is_part(r),
+            Expr::FnApp(l, r) => is_part(l) && is_part(r),
+            Expr::Neg(operand) | Expr::Not(operand) => is_part(operand),
+            Expr::Tail(operand) | Expr::Head(operand) | Expr::Len(operand) => is_part(operand),
+            Expr::Cardinality(operand) => is_part(operand),
+            Expr::RecordAccess(operand, _) | Expr::TupleAccess(operand, _) => is_part(operand),
+            Expr::SetEnum(parts) | Expr::TupleLit(parts) => parts.iter().all(is_part),
+            Expr::FnDef(bound, domain, body)
+            | Expr::SetFilter(bound, domain, body)
+            | Expr::SetMap(bound, domain, body)
+            | Expr::Exists(bound, domain, body)
+            | Expr::Forall(bound, domain, body)
+            | Expr::Choose(bound, domain, body) => {
+                is_part(domain)
+                    && is_plain_operation(body, &|name| name == bound || has_value(name))
+            }
+            Expr::If(condition, then_branch, else_branch) => {
+                is_part(condition) && is_part(then_branch) && is_part(else_branch)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value
