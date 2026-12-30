@@ -166,12 +166,15 @@ fn capture(param: &Arc<str>, body: &Expr, env: &Env, defs: &Definitions) -> Clos
         None => (env.clone(), defs.clone()),
     };
     let level = super::search_reads::reads_level(body, &defs).then(super::global_state::level_read);
+    let trace = super::global_state::trace_position()
+        .filter(|_| super::search_reads::reads_trace(body, &defs));
     Closure {
         param: param.clone(),
         body: Arc::new(body.clone()),
         env,
         defs,
         level,
+        trace,
     }
 }
 
@@ -197,12 +200,17 @@ fn applied(closure: &Closure, argument: Value) -> Result<Value> {
     body_value(closure, &mut env)
 }
 
-/// The value of the expression of `closure` in `env`, at the level the closure was made at.
+/// The value of the expression of `closure` in `env`, at the level and with the `Trace` that the
+/// closure was made at.
 fn body_value(closure: &Closure, env: &mut Env) -> Result<Value> {
     let mut evaluate = || eval(&closure.body, env, &closure.defs);
-    match closure.level {
+    let mut at_level = || match closure.level {
         Some(read) => super::global_state::at_level_read(read, &mut evaluate),
         None => evaluate(),
+    };
+    match &closure.trace {
+        Some(position) => super::global_state::at_trace_position(position, at_level),
+        None => at_level(),
     }
 }
 
@@ -259,6 +267,7 @@ fn constant_function(domain: Value, value: Value) -> Value {
         env: Env::new(),
         defs: Definitions::new(),
         level: None,
+        trace: None,
     };
     LazyFunction {
         domain,
