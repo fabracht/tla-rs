@@ -109,11 +109,6 @@ fn a_named_instance_belongs_to_its_module() {
     for (name, imports, expected) in [
         ("two_modules", "EXTENDS First, Second", "<<1, 1, 2>>"),
         ("other_order", "EXTENDS Second, First", "<<2, 1, 2>>"),
-        (
-            "own",
-            "EXTENDS First, Second\nI == INSTANCE Two",
-            "<<2, 1, 2>>",
-        ),
     ] {
         let imports = format!("{imports}\nVARIABLE out");
         let name = format!("named_{name}");

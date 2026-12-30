@@ -598,6 +598,8 @@ impl ModuleRegistry {
             .ok_or_else(|| ModuleError::NotFound(name.clone()))?
             .0;
         self.link(&mut spec, base_path);
+        self.keep_first_instances(&mut spec, base_path)
+            .map_err(|error| ModuleError::ParseError(format!("{file}: {error}")))?;
         self.declare_enclosing_imports(&mut spec, base_path);
         self.give_meanings_around(name, &mut spec, base_path);
         locate_unparsed(&mut spec, &file);
@@ -788,6 +790,57 @@ impl ModuleRegistry {
                 inst.module_name = path;
             }
         }
+    }
+
+    /// Takes out of `spec` each named instance of a module that it has an instance of under the
+    /// same name already, with as many parameters: from a module it extends, from an unnamed
+    /// `INSTANCE` before it, or from the modules around it. The first one counts, as in SANY.
+    /// Returns a warning for each, and the error of an instance that is not the same.
+    fn keep_first_instances(
+        &mut self,
+        spec: &mut Spec,
+        base_path: &Path,
+    ) -> Result<Vec<String>, String> {
+        if spec.instances.iter().all(|inst| inst.alias.is_none()) {
+            return Ok(Vec::new());
+        }
+        let mut before = self.imported_names(&spec.extends, &[], base_path).instances;
+        if let Some(scope) = &spec.nested {
+            before.extend(scope.instances.iter().cloned());
+            let around = self.imported_names(&scope.extends, &scope.instances, base_path);
+            before.extend(around.instances);
+        }
+        let mut warnings = Vec::new();
+        let mut kept = Vec::new();
+        for inst in std::mem::take(&mut spec.instances) {
+            let Some(alias) = &inst.alias else {
+                before.extend(
+                    self.exported_names(&inst.module_name, base_path)
+                        .instances
+                        .clone(),
+                );
+                kept.push(inst);
+                continue;
+            };
+            let Some(first) = before.iter().find(|first| first.alias == inst.alias) else {
+                kept.push(inst);
+                continue;
+            };
+            let (line, column) = inst.site;
+            if first.module_name != inst.module_name || first.params.len() != inst.params.len() {
+                return Err(format!(
+                    "multiple definitions of `{alias}` (line {line}, column {column}): a module \
+                     around or imported by this one defines it"
+                ));
+            }
+            warnings.push(format!(
+                "`{alias}` (line {line}, column {column}) is an instance of `{}` in a module \
+                 around or imported by this one already; the first one counts",
+                inst.module_name
+            ));
+        }
+        spec.instances = kept;
+        Ok(warnings)
     }
 
     /// The part of [`ModuleRegistry::link`] about `EXTENDS`; returns the modules
@@ -1373,6 +1426,7 @@ impl ModuleRegistry {
             .ok_or_else(|| ModuleError::NotFound(name.into()).describe(name))?
             .0;
         self.link(&mut written, base_path);
+        self.keep_first_instances(&mut written, base_path)?;
         self.declare_enclosing_imports(&mut written, base_path);
         self.give_meanings_around(name, &mut written, base_path);
         written.operator_overrides = uses_only;
@@ -1559,7 +1613,7 @@ pub(crate) fn merge_declarations_as(
     spec_path: &Path,
 ) -> Result<(), String> {
     let own_names = named(spec);
-    merge_root_module(spec, merge, spec_path).1?;
+    merge_root_module(spec, merge, spec_path).merged?;
     if named(spec) != own_names {
         crate::primed_bindings::substitute_in_spec(spec);
     }
@@ -1721,7 +1775,11 @@ pub fn merge_root_declarations(
     warnings: Vec<crate::span::Spanned<String>>,
 ) -> (Vec<crate::span::Spanned<String>>, Result<(), String>) {
     let own_names = named(spec);
-    let (reparse_warnings, merged) = merge_root_module(spec, MergeOf::Root, spec_path);
+    let ReparsedMerge {
+        warnings: reparse_warnings,
+        repeated,
+        merged,
+    } = merge_root_module(spec, MergeOf::Root, spec_path);
     if merged.is_ok() {
         if named(spec) != own_names {
             crate::primed_bindings::substitute_in_spec(spec);
@@ -1734,6 +1792,11 @@ pub fn merge_root_declarations(
         .unwrap_or(warnings)
         .into_iter()
         .filter(|warning| !(slash_defined && warning.value == parser::SLASH_DIVISION_WARNING))
+        .chain(
+            repeated
+                .into_iter()
+                .map(|message| crate::span::Spanned::new(message, crate::span::Span::default())),
+        )
         .collect();
     (warnings, merged)
 }
@@ -1769,6 +1832,7 @@ fn reparse_with_infix_symbols(
         .map_err(|e| format!("{file}: {e}"))?
         .ok_or_else(|| ModuleError::NotFound(name.clone()).describe(&name))?;
     registry.link(&mut reparsed, spec_path);
+    registry.keep_first_instances(&mut reparsed, spec_path)?;
     registry.declare_enclosing_imports(&mut reparsed, spec_path);
     let writer = writer_name(&reparsed, source_path);
     registry.give_meanings_around(&writer, &mut reparsed, spec_path);
@@ -2189,13 +2253,17 @@ fn merge_module_declarations(
     spec_path: &Path,
     source_path: &Path,
 ) -> Result<(), String> {
-    merge_reparsing(spec, merge, spec_path, source_path).1
+    merge_reparsing(spec, merge, spec_path, source_path).merged
 }
 
 /// [`merge_reparsing`] of the root `spec`, unless its files import each other in a circle.
 fn merge_root_module(spec: &mut Spec, merge: MergeOf, spec_path: &Path) -> ReparsedMerge {
     sharing_module_parses(|| match file_circle(spec, spec_path) {
-        Some(circle) => (None, Err(describe_circle(&circle))),
+        Some(circle) => ReparsedMerge {
+            warnings: None,
+            repeated: BTreeSet::new(),
+            merged: Err(describe_circle(&circle)),
+        },
         None => merge_reparsing(spec, merge, spec_path, spec_path),
     })
 }
@@ -2211,12 +2279,14 @@ enum MergePass {
     Selected,
 }
 
-/// Whether a module was merged, with the warnings of its last parse when it had to be parsed
-/// again.
-type ReparsedMerge = (
-    Option<Vec<crate::span::Spanned<String>>>,
-    Result<(), String>,
-);
+/// Whether a module was merged.
+struct ReparsedMerge {
+    /// The warnings of its last parse, when it had to be parsed again.
+    warnings: Option<Vec<crate::span::Spanned<String>>>,
+    /// The warnings of [`ModuleRegistry::keep_first_instances`].
+    repeated: BTreeSet<String>,
+    merged: Result<(), String>,
+}
 
 /// [`merge_module_declarations`], with the warnings of the module's last parse.
 fn merge_reparsing(
@@ -2226,13 +2296,19 @@ fn merge_reparsing(
     source_path: &Path,
 ) -> ReparsedMerge {
     let mut reparse_warnings = None;
-    loop {
-        match merge_pass(spec, merge, spec_path, source_path) {
-            Ok(MergePass::Merged) => return (reparse_warnings, Ok(())),
+    let mut repeated = BTreeSet::new();
+    let merged = loop {
+        match merge_pass(spec, merge, spec_path, source_path, &mut repeated) {
+            Ok(MergePass::Merged) => break Ok(()),
             Ok(MergePass::Reparsed(warnings)) => reparse_warnings = Some(warnings),
             Ok(MergePass::Selected) => {}
-            Err(error) => return (reparse_warnings, Err(error)),
+            Err(error) => break Err(error),
         }
+    };
+    ReparsedMerge {
+        warnings: reparse_warnings,
+        repeated,
+        merged,
     }
 }
 
@@ -2241,9 +2317,11 @@ fn merge_pass(
     merge: MergeOf,
     spec_path: &Path,
     source_path: &Path,
+    repeated: &mut BTreeSet<String>,
 ) -> Result<MergePass, String> {
     let mut resolver = InstanceResolver::merging(merge, spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
+    repeated.extend(resolver.registry.keep_first_instances(spec, spec_path)?);
     let writer = writer_name(spec, source_path);
     resolver
         .registry
