@@ -441,18 +441,18 @@ fn one_does_not_define_the_other() {
     assert_refused(&[
         (
             spec("only_identifier", "preceq(a, b) == a + b", "1 \\preceq 2"),
-            NOT_EVALUATED,
-            "undefined custom operator: \\preceq",
+            REFUSED,
+            "Unknown operator `\\preceq`",
         ),
         (
             spec("only_infix", "a \\preceq b == a + b", "preceq(1, 2)"),
-            NOT_EVALUATED,
-            "undefined variable `preceq`",
+            REFUSED,
+            "Unknown operator `preceq`",
         ),
         (
             spec("only_infix_of_instance", "I == INSTANCE M", "I!o(1, 2)")
                 .among(&[("M", "EXTENDS Naturals\na \\o b == a + b")]),
-            NOT_EVALUATED,
+            REFUSED,
             "operator o not found in instance I",
         ),
         (

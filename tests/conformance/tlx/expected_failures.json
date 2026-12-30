@@ -93,14 +93,6 @@
   "reason": "depends on TLC's value order (documented difference): the spec asserts which element TLC's CHOOSE picks; TLC orders strings and model values by first creation, tla-rs by value, and TLA+ allows either"
  },
  {
-  "id": "E5",
-  "tlc": "error",
-  "observed": "pass 3",
-  "group": "TLC reports an error, tla-rs passes",
-  "reason": "TLC reports an error, tla-rs passes: ok:",
-  "issue": 335
- },
- {
   "id": "EmptyMapExcept",
   "tlc": "error",
   "observed": "pass 3",
@@ -712,14 +704,6 @@
   "observed": "error",
   "group": "module syntax not accepted",
   "reason": "module syntax not accepted: error: unexpected operator `++` --> TSFCfgOps.tla:7:11 | 6 | EXTENDS Naturals, Sequences 7 | CONSTANT _++_, Plus(_, _) | ^^ expected definition or declaration, found operator `++`"
- },
- {
-  "id": "TSFNestOrder",
-  "tlc": "error",
-  "observed": "violation deadlock",
-  "group": "TLC reports an error, tla-rs reports a violation",
-  "reason": "TLC reports an error, tla-rs reports a violation: deadlock: a nested module that uses a definition written after it is accepted, as any use before the definition is",
-  "issue": 335
  },
  {
   "id": "TSFOpTable",

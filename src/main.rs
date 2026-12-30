@@ -1211,11 +1211,9 @@ fn main() -> ExitCode {
             eprintln!("  Parse error: {unparsed}");
             parse_issue = true;
         }
-        if let Some(message) = tla_checker::checker::unimported_standard_operator(
-            &spec,
-            &spec.definitions,
-            Some(Path::new(&spec_path)),
-        ) {
+        if let Some(message) =
+            tla_checker::checker::unknown_operator(&spec, Some(Path::new(&spec_path)))
+        {
             eprintln!("  Parse error: {message}");
             parse_issue = true;
         }

@@ -801,7 +801,7 @@ fn check_modules(
 
 #[test]
 fn tableau_engine_accepts_builtin_operators_in_atoms() {
-    let module = "---- MODULE Bits ----\n\
+    let module = "---- MODULE Masks ----\n\
         EXTENDS Naturals, Bits\n\
         VARIABLE x\n\
         Init == x = 0\n\
@@ -811,7 +811,7 @@ fn tableau_engine_accepts_builtin_operators_in_atoms() {
         Ev == <>(BitAnd(x, 2) = 2)\n\
         ====\n";
     match check_with_engine(
-        "Bits",
+        "Masks",
         module,
         Some("SPECIFICATION Spec\nPROPERTY Ev\nCHECK_DEADLOCK FALSE\n"),
     ) {

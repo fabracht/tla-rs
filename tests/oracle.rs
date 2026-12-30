@@ -795,11 +795,8 @@ fn test_should_violate_invariant_identifier() {
 fn test_should_error_symbol_infix_undefined() {
     let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
     match check_spec_file(path) {
-        CheckResult::NextError(e, ..) => {
-            assert!(
-                e.to_string().contains("undefined custom operator: --"),
-                "got: {e}"
-            )
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(message.contains("Unknown operator `--`"), "got: {message}")
         }
         other => panic!("symbol_infix_undefined.tla must fail on `--`, got: {other:?}"),
     }
@@ -872,7 +869,6 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
 fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
     let fixture = |name: &str| format!("test_cases/should_error/qualified_symbol/{name}.tla");
     for (name, message) in [
-        ("undeclared_instance", "instance Nope not found"),
         ("record_prefix", "qualified call requires instance name"),
         (
             "local_instance_symbol",
@@ -897,6 +893,9 @@ fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
                 "{name} (inference engine: {inference}): SANY rejects it, expected `{message}`, got: {result:?}"
             );
         }
+    }
+    for (_, result) in check_on_both_engines(&fixture("undeclared_instance")) {
+        assert_refused(&result, "Unknown operator `Nope`");
     }
     for (inference, result) in check_on_both_engines(&fixture("local_definitions_used_inside")) {
         assert!(
@@ -972,9 +971,9 @@ fn test_should_error_let_infix_out_of_scope() {
             ..Default::default()
         };
         match check_loaded(path, config) {
-            CheckResult::InvariantError(e, ..) => assert!(
-                e.to_string().contains("undefined custom operator: \\succ"),
-                "got: {e}"
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+                message.contains("Unknown operator `\\succ`"),
+                "got: {message}"
             ),
             other => panic!(
                 "let_infix_out_of_scope.tla (inference: {use_inference_engine}) must fail on `\\succ`, got: {other:?}"
@@ -1678,13 +1677,7 @@ fn test_model_value_does_not_shadow_a_definition() {
 fn test_undefined_name_in_set_domain_is_reported() {
     let path = Path::new("test_cases/should_error/undefined_in_seq_domain.tla");
     let result = check_spec_file_allow_deadlock(path);
-    assert!(
-        matches!(result, CheckResult::InvariantError(..)),
-        "an undefined name in a `Seq(..)` domain must be reported even when the sequence \
-         is empty; deferring the domain evaluation into the element loop makes the \
-         invariant silently vacuous, got: {:?}",
-        result
-    );
+    assert_refused(&result, "Unknown operator `Msg`");
 }
 
 #[test]
@@ -4009,8 +4002,7 @@ fn test_should_error_let_instance_unknown_operator_on_both_engines() {
         };
         let result = format!("{:?}", check_loaded(path, config));
         assert!(
-            result.contains("operator Nope not found in instance M\"")
-                || result.contains("operator Nope not found in instance M)"),
+            result.contains("operator Nope not found in instance M (line 5)"),
             "inference: {use_inference_engine}: {result}"
         );
     }
@@ -4342,14 +4334,10 @@ fn test_should_error_instance_definition_is_not_blamed_for_a_root_name() {
         allow_deadlock: true,
         ..Default::default()
     };
-    match check_loaded(path, config) {
-        CheckResult::InitError(e, _) => {
-            let msg = e.to_string();
-            assert!(msg.contains("undefined variable 'Bad'"), "{msg}");
-            assert!(!msg.contains("Helpers.tla"), "{msg}");
-        }
-        other => panic!("expected an undefined-variable Init error, got: {other:?}"),
-    }
+    assert_refused(
+        &check_loaded(path, config),
+        "Unknown operator `Bad` (line 4)",
+    );
 }
 
 #[test]
@@ -4923,9 +4911,9 @@ fn test_subset_symbols_are_user_defined() {
     );
     let undefined = Path::new("test_cases/should_error/undefined_subset/UndefinedSubset.tla");
     match check_spec_file(undefined) {
-        CheckResult::InvariantError(error, ..) => assert!(
-            error.to_string().contains(r"\subset"),
-            "the error names the operator, got: {error}"
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+            message.contains(r"\subset"),
+            "the error names the operator, got: {message}"
         ),
         other => panic!("an undefined operator is an error, got: {other:?}"),
     }
@@ -5592,16 +5580,18 @@ fn test_community_module_shadowed_by_nested_module() {
         }
     }
     let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
-    for (inference, result) in check_on_both_engines(extended) {
-        match result {
-            CheckResult::InitError(e, _) => assert!(
-                e.to_string().contains("Front"),
-                "inference={inference}, got: {e}"
-            ),
-            CheckResult::NoInitialStates if inference => {}
-            other => panic!("{extended} should fail, inference={inference}, got: {other:?}"),
-        }
+    for (_, result) in check_on_both_engines(extended) {
+        assert_refused(&result, "Unknown operator `Front`");
     }
+}
+
+/// Asserts that the spec was refused before the run, with `message`.
+fn assert_refused(result: &CheckResult, message: &str) {
+    let CheckResult::PrepareError(error) = result else {
+        panic!("the run is not refused with `{message}`");
+    };
+    let text = format!("{error:?}");
+    assert!(text.contains(message), "{text}");
 }
 
 fn tla_output(path: &str) -> std::process::Output {
@@ -5749,9 +5739,9 @@ fn test_fairness_of_a_nested_module() {
 #[test]
 fn test_should_error_nested_module_names_out_of_scope() {
     let cases = [
-        ("NestedDefinitionLeaks", "undefined variable `Foo`"),
-        ("NestedImportLeaks", "undefined variable `Ten`"),
-        ("NestedInstanceLeaks", "instance J not found"),
+        ("NestedDefinitionLeaks", "Unknown operator `Foo`"),
+        ("NestedImportLeaks", "Unknown operator `Ten`"),
+        ("NestedInstanceLeaks", "Unknown operator `J`"),
         ("NestedThroughInstance", "instance I not found"),
         ("NestedRedefinition", "multiple definitions of `Foo`"),
         ("NestedImportHidden", "operator Foo not found in instance I"),
@@ -6186,12 +6176,7 @@ fn test_tlcext_registers_and_model_values() {
 #[test]
 fn test_should_error_lazy_undefined_argument() {
     let path = Path::new("test_cases/should_error/lazy_undefined_argument.tla");
-    match check_spec_file(path) {
-        CheckResult::InvariantError(e, ..) => {
-            assert!(e.to_string().contains("Undefinedd"), "got: {e}")
-        }
-        other => panic!("Undefinedd is not defined, got: {other:?}"),
-    }
+    assert_refused(&check_spec_file(path), "Unknown operator `Undefinedd`");
 }
 
 /// A failing argument that calls a `LET` operator of the caller is not deferred
@@ -8347,16 +8332,18 @@ fn test_symmetry_applied_function_not_applied() {
     }
 }
 
-/// A `SYMMETRY` reaching an instance operator defined by itself (`Op == A!Op` in
-/// the module `A` instances) has no value: it is not applied, and the check runs
-/// on every state.
+/// The module that a `SYMMETRY` instance names cannot use that instance (`Op == A!Op` in the
+/// module `A` instances): `A` is unknown there.
 #[test]
-fn test_symmetry_instance_cycle_not_applied() {
+fn test_symmetry_instance_cycle_is_refused() {
     let path =
-        Path::new("test_cases/should_pass/symmetry_instance_cycle/symmetry_instance_cycle.tla");
+        Path::new("test_cases/should_error/symmetry_instance_cycle/symmetry_instance_cycle.tla");
     match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
-        other => panic!("symmetry_instance_cycle.tla should pass, got: {other:?}"),
+        CheckResult::Ok(_) => panic!("symmetry_instance_cycle.tla should be refused"),
+        other => assert!(
+            format!("{other:?}").contains("Unknown operator `A`"),
+            "got: {other:?}"
+        ),
     }
 }
 
@@ -9725,7 +9712,7 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
     for (name, expected) in [
         (
             "EnabledMissingOperator",
-            "operator Missing not found in instance I!J",
+            "module MidM: operator Missing not found in instance J",
         ),
         (
             "EnabledMissingPrimedOperator",
@@ -9734,14 +9721,15 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
         ),
     ] {
         let path = format!("test_cases/should_error/instance_enabled_missing_operator/{name}.tla");
-        match check_spec_file(Path::new(&path)) {
+        let message = match check_spec_file(Path::new(&path)) {
             CheckResult::InvariantError(error, ..) => {
-                let message = tla_checker::checker::format_eval_error(&error);
-                assert!(message.contains(expected), "{name}: {message}");
-                assert!(!message.contains('$'), "{name}: {message}");
+                tla_checker::checker::format_eval_error(&error)
             }
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
             other => panic!("{name}: TLC reports an error, got: {other:?}"),
-        }
+        };
+        assert!(message.contains(expected), "{name}: {message}");
+        assert!(!message.contains('$'), "{name}: {message}");
     }
 }
 
