@@ -655,6 +655,11 @@ pub(crate) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
     result
 }
 
+/// Whether [`at_next_level`] evaluates what this is asked in.
+pub(super) fn is_in_next_state() -> bool {
+    LEVELS_AHEAD.get() > 0
+}
+
 /// `evaluate` for the value of a constant that the cfg replaces. It has the level of the state
 /// that a step starts in on both sides of the step, since a constant is the same in all states.
 pub(super) fn at_level_of_constants<T>(evaluate: impl FnOnce() -> T) -> T {

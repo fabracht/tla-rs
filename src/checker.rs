@@ -1135,7 +1135,8 @@ fn substitute_constants(
             Some(&arity) => {
                 let definition = substituted_definition(name, target, arity, defs)
                     .map_err(PrepareSpecError::ConstantSubstitution)?;
-                operator_definitions.push((name.clone(), definition.clone()));
+                operator_definitions
+                    .push((name.clone(), replaced_operator(name, definition, defs)));
             }
             None => match defs.get(name).map(|(_, body)| body.as_ref()) {
                 Some(Expr::ReplacedConstant(..)) => varying.push(substitution),
@@ -1190,6 +1191,20 @@ fn substitute_in_one_another(
         defs.remove(name);
     }
     Ok(())
+}
+
+/// `definition` for the constant operator `name`, which is evaluated as a replaced constant is
+/// if it varies in the search.
+fn replaced_operator(
+    name: &Arc<str>,
+    (params, body): &(Vec<Arc<str>>, Arc<Expr>),
+    defs: &Definitions,
+) -> (Vec<Arc<str>>, Arc<Expr>) {
+    if !crate::eval::varies_in_search(body, defs, &[]) {
+        return (params.clone(), body.clone());
+    }
+    let body = Expr::ReplacedConstant(name.clone(), Box::new((**body).clone()));
+    (params.clone(), Arc::new(body))
 }
 
 /// The definition of the constant `name` as one that stands for the definition `target`.
@@ -3460,7 +3475,7 @@ impl ActionProperties {
     ///
     /// TLC evaluates `A` first, also for a step that does not change `v`, and nothing after
     /// the first violation. That is only done here when the properties vary within a step,
-    /// where `A` can set a register.
+    /// where `A` can set a register. An error in `v` counts only when `A` is FALSE.
     fn violated(
         &self,
         env: &mut Env,
@@ -3484,12 +3499,12 @@ impl ActionProperties {
                 let after = crate::eval::at_next_level(|| eval(subscript, successor_env, defs))?;
                 Ok(before == after)
             };
-            if !self.vary && is_unchanged(env)? {
+            if !self.vary && matches!(is_unchanged(env), Ok(true)) {
                 continue;
             }
             match eval_with_context(action, env, defs, ctx)? {
                 Value::Bool(true) => {}
-                Value::Bool(false) if self.vary && is_unchanged(env)? => {}
+                Value::Bool(false) if is_unchanged(env)? => {}
                 Value::Bool(false) => {
                     violated.push(name.clone());
                     if self.vary && !self.continue_on_violation {

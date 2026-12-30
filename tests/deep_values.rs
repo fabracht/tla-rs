@@ -220,6 +220,11 @@ fn a_step_changes_the_level_in_a_subscript() {
         ),
         ("holds", "[][D' = D + 1]_D", HOLDS),
         ("without", "[][x' # x]_x", HOLDS),
+        (
+            "failing",
+            "[][TRUE]_(IF D > 3 THEN Head(<<>>) ELSE x)",
+            HOLDS,
+        ),
     ] {
         let body = format!(
             "D == TLCGet(\"level\")\nInit == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\n\
@@ -243,14 +248,18 @@ fn a_replaced_constant_is_the_same_in_a_subscript() {
         ("primed", "[][c' = c /\\ E' = E]_<<x, c>>", HOLDS),
         ("beside", "[][D' = c]_<<x, c, D>>", PROPERTY_VIOLATED),
         ("differs", "[][D' = c + 1]_<<x, c, D>>", HOLDS),
+        ("kept", "[][UNCHANGED <<c, E>>]_x", HOLDS),
+        ("given", "[][FALSE]_(k(1))", HOLDS),
+        ("walked", "[][FALSE]_(ENABLED (b /\\ x' = 1))", HOLDS),
     ] {
         let body = format!(
-            "CONSTANT c\nD == TLCGet(\"level\")\nLevel == TLCGet(\"level\")\nE == c + 0\nInit == x = 1\n\
+            "CONSTANTS c, k(_), b\nPlus(n) == n + TLCGet(\"level\")\n\
+             Early == PrintT(1) /\\ TLCGet(\"level\") < 2\nD == TLCGet(\"level\")\nLevel == TLCGet(\"level\")\nE == c + 0\nInit == x = 1\n\
              Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == {property}"
         );
         for engine in ENGINES {
             let name = format!("constant_{name}");
-            let cfg = "CONSTANT c <- Level\nPROPERTY P";
+            let cfg = "CONSTANTS c <- Level k <- Plus b <- Early\nPROPERTY P";
             let (code, text) = run_with(cfg, &name, engine, &body, &[]);
             assert_eq!(code, Some(expected), "{name} {engine}: {text}");
         }
