@@ -1,11 +1,15 @@
 //! Which names of the standard modules' operators a module gives a meaning of its own. The lexer
 //! reads each such name (`Len`, `Cardinality`, `TLCGet`, ...) as a keyword of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::lexer::{NestedModuleBound, Token, builtin_operator};
 use crate::span::Spanned;
+
+/// The names that a nested module has from the modules it extends and not from those around it,
+/// with whether they are standard operators.
+pub(super) type ExtendedNames = BTreeMap<Arc<str>, bool>;
 
 /// Makes the name of a standard operator an identifier where no other reading is possible:
 /// `I!Len`, whatever `I` is an instance of, `WITH Len <- e`, and as the name of a module. Returns
@@ -48,18 +52,27 @@ fn names_module(tokens: &[Spanned<Token>], at: usize) -> bool {
 
 /// Makes the name of a standard operator an identifier in each module of `tokens` that defines,
 /// declares or binds it, or sees it so from around it, and everywhere if it is among the
-/// `imported`, which other modules define. SANY refuses to give a name another meaning where the
+/// `imported`, which other modules define, but in a nested module that extends the standard one.
+/// SANY refuses to give a name another meaning where the
 /// standard operator is visible, so such a module does not use that one, except after an unnamed
 /// `INSTANCE`, which can bring it in, below a definition with a parameter or bound variable of the
-/// name. Returns the names that became identifiers.
+/// name. A nested module does not see one from around it if it is among its `extended` names.
+/// Returns the names that became identifiers.
 pub(super) fn name_own(
     tokens: &mut [Spanned<Token>],
     bounds: &[NestedModuleBound],
     imported: &BTreeSet<Arc<str>>,
+    extended: &BTreeMap<Arc<str>, ExtendedNames>,
 ) -> BTreeSet<Arc<str>> {
     let own = OwnNames::of(tokens);
     let instanced = unnamed_instances(tokens);
     let modules = module_ranges(bounds);
+    let extending = extending_ranges(bounds, extended);
+    let is_extended_between = |name: &str, from: u32, to: u32| {
+        extending.iter().any(|(range, names)| {
+            range.contains(&to) && !range.contains(&from) && names.contains_key(name)
+        })
+    };
     let innermost = |offset: u32| {
         let around = modules.iter().filter(|range| range.contains(&offset));
         around.min_by_key(|range| range.end - range.start)
@@ -86,10 +99,19 @@ pub(super) fn name_own(
                     .all(|range| *at < range.start);
                 *other == name
                     && is_seen
+                    && !is_extended_between(name, *at, offset)
                     && innermost(*at).is_none_or(|range| range.contains(&offset))
             })
         };
-        imported.contains(name) || in_module || around()
+        let is_standard = || {
+            extending
+                .iter()
+                .filter(|(range, _)| range.contains(&offset))
+                .filter_map(|(range, names)| Some((range.end - range.start, names.get(name)?)))
+                .min_by_key(|(length, _)| *length)
+                .is_some_and(|(_, is_standard)| *is_standard)
+        };
+        in_module || around() || (imported.contains(name) && !is_standard())
     };
     let mut named = BTreeSet::new();
     for token in tokens {
@@ -132,6 +154,36 @@ fn module_ranges(bounds: &[NestedModuleBound]) -> Vec<std::ops::Range<u32>> {
         }
     }
     ranges.extend(open.into_iter().map(|start| start..u32::MAX));
+    ranges
+}
+
+/// Where each nested module with `extended` names is, and these names. The path of a module
+/// starts with the name of the outermost one, which `bounds` do not tell.
+fn extending_ranges<'a>(
+    bounds: &[NestedModuleBound],
+    extended: &'a BTreeMap<Arc<str>, ExtendedNames>,
+) -> Vec<(std::ops::Range<u32>, &'a ExtendedNames)> {
+    let names_of = |open: &[(&str, u32)]| {
+        let path: Vec<&str> = open.iter().map(|(name, _)| *name).collect();
+        let path = path.join("!");
+        extended
+            .iter()
+            .find(|(known, _)| known.split_once('!').is_some_and(|(_, rest)| rest == path))
+            .map(|(_, names)| names)
+    };
+    let mut open: Vec<(&str, u32)> = Vec::new();
+    let mut ranges = Vec::new();
+    for bound in bounds {
+        match bound {
+            NestedModuleBound::Open(name, start) => open.push((name, *start)),
+            NestedModuleBound::Close(end) => {
+                let names = names_of(&open);
+                if let Some((_, start)) = open.pop() {
+                    ranges.extend(names.map(|names| (start..*end, names)));
+                }
+            }
+        }
+    }
     ranges
 }
 

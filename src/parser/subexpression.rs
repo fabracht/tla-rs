@@ -226,6 +226,8 @@ impl Parser {
     /// one this module takes from a module it extends is a call of the
     /// definition [`Selection::name`], which that module adds when it is parsed
     /// with the selection requested.
+    ///
+    /// One of a module around this nested one is read as it is there.
     pub(super) fn select_subexpression(
         &mut self,
         name: Arc<str>,
@@ -278,16 +280,65 @@ impl Parser {
             ))
             .with_span(name_span));
         }
-        let (params, selected) = self
-            .selected_definition(&body, &selectors, in_let.is_none())
-            .map_err(|error| match error.span {
-                Some(_) => error,
-                None => error.with_span(name_span),
-            })?;
+        let is_around = in_let.is_none() && self.is_defined_around(&name);
+        let selected = if is_around {
+            self.select_around(&Selection {
+                base: name,
+                selectors,
+                qualified: false,
+            })
+        } else {
+            self.selected_definition(&body, &selectors, in_let.is_none())
+        };
+        let (params, selected) = selected.map_err(|error| match error.span {
+            Some(_) => error,
+            None => error.with_span(name_span),
+        })?;
         let arguments: Vec<Expr> = arguments.into_iter().chain(selector_arguments).collect();
         Ok(match params.is_empty() {
             true => selected,
             false => self.inline_call(&params, &selected, arguments),
+        })
+    }
+
+    /// Whether the definition `name` is written in a module around this nested one.
+    pub(super) fn is_defined_around(&self, name: &str) -> bool {
+        self.definition_bodies
+            .get(name)
+            .is_some_and(|body| body.start < self.enclosing.until)
+    }
+
+    /// `selection` of a definition that a module around this nested one writes, as that module
+    /// reads it.
+    fn select_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        let (params, selected) = self.read_around(selection)?;
+        Ok(self.operator_with_meanings_around(params, selected))
+    }
+
+    fn read_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        let Some(around) = self.enclosing.parser.clone() else {
+            return self.read_selection(selection);
+        };
+        let mut around = Parser::clone(&around);
+        around.fresh_counter = self.fresh_counter;
+        around.owned_names = self.owned_names;
+        let declared = around.instances.len();
+        let read = match around.is_defined_around(&selection.base) {
+            true => around.select_around(selection),
+            false => around.read_selection(selection),
+        };
+        self.fresh_counter = around.fresh_counter;
+        self.owned_names = around.owned_names;
+        self.instances.extend(around.instances.drain(declared..));
+        read
+    }
+
+    fn read_selection(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
+        self.selection_definition(selection).unwrap_or_else(|| {
+            let shown = name_shown(&selection.base);
+            Err(ParseError::new(format!(
+                "cannot take subexpression of `{shown}`"
+            )))
         })
     }
 
