@@ -1318,6 +1318,13 @@ impl<'a> Lexer<'a> {
                 self.advance();
             }
             let ident = &self.input[start..self.pos];
+            let subscript = ident
+                .strip_prefix("WF_")
+                .or_else(|| ident.strip_prefix("SF_"));
+            if subscript.is_some_and(|name| builtin_operator_arity(name) == Some(0)) {
+                self.pos = start + "WF_".len();
+                return Ok(Token::Ident(crate::intern::intern(&ident[.."WF_".len()])));
+            }
             let tok = match ident {
                 "TRUE" => Token::True,
                 "FALSE" => Token::False,
