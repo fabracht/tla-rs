@@ -301,11 +301,30 @@ fn an_argument_is_a_step_until_every_variable_has_a_value() {
             "ENABLED Op(Tick) /\\ x' = 1",
             2,
         ),
+        (
+            "enabled_after_value",
+            "x' = 5 /\\ p = TRUE /\\ p /\\ p",
+            "ENABLED Op(Tick) /\\ x' = 1",
+            3,
+        ),
+        (
+            "unread",
+            "Unread(Same(p)) /\\ p /\\ p",
+            "Op(Tick) /\\ x' = TLCGet(1)",
+            2,
+        ),
+        (
+            "unread_let",
+            "(LET a == Same(p) IN x = 5 => a = TRUE) /\\ p /\\ p",
+            "Op(Tick) /\\ x' = TLCGet(1)",
+            2,
+        ),
     ] {
         let body = format!(
             "VARIABLE x\nTick == TLCSet(1, TLCGet(1) + 1)\nRECURSIVE Again(_, _)\n\
              Again(q, n) == IF n = 0 THEN TRUE ELSE q /\\ Again(q, n - 1)\nRECURSIVE Last(_, _)\n\
-             Last(q, n) == IF n > 0 THEN Last(q, n - 1) ELSE q\nOp(p) == {op}\n\
+             Last(q, n) == IF n > 0 THEN Last(q, n - 1) ELSE q\n\
+             Same(q) == q\nUnread(q) == x = 5 => q = TRUE\nOp(p) == {op}\n\
              Init == x = 0 /\\ TLCSet(1, 0)\nNext == x = 0 /\\ {next}\n\
              Runs == x = 0 \\/ TLCGet(1) = {largest}"
         );
@@ -327,9 +346,15 @@ fn a_random_step_is_chosen_again_at_the_next_use() {
         ("every", "\\A j \\in {1} : p"),
         ("branch", "(IF x = 0 THEN p ELSE FALSE)"),
         ("call", "Same(p)"),
+        (
+            "recursive",
+            "(IF x = 5 THEN Holds(Last(p, 1)) ELSE Last(p, 1))",
+        ),
+        ("unread", "((Unread(Same(p)) /\\ Same(p)) \\/ FALSE)"),
     ] {
         let body = format!(
-            "VARIABLE x\nSame(q) == q\nOp(p) == {step} /\\ x' = IF p THEN 1 ELSE 2\nInit == x = 0\n\
+            "VARIABLE x\nSame(q) == q\nHolds(q) == q = TRUE\nUnread(q) == x = 5 => q = TRUE\n\
+             RECURSIVE Last(_, _)\nLast(q, n) == IF n > 0 THEN Last(q, n - 1) ELSE q\nOp(p) == {step} /\\ x' = IF p THEN 1 ELSE 2\nInit == x = 0\n\
              Next == x = 0 /\\ \\E i \\in 1..60 : Op(RandomElement(BOOLEAN))\nOne == x # 2"
         );
         let (code, text) = run(&format!("again_{name}"), "walker", &body, "INVARIANT One");
@@ -340,14 +365,22 @@ fn a_random_step_is_chosen_again_at_the_next_use() {
 /// A random argument in the disjuncts of a condition does not multiply the work.
 #[test]
 fn an_argument_in_many_disjunctions_is_one_value() {
-    let conditions = "\\A i \\in 1..40 : (p \\/ i > 0)";
-    for (name, steps) in [
-        ("after", format!("x' = x + 1 /\\ {conditions}")),
-        ("before", format!("{conditions} /\\ x' = x + 1")),
+    let printing = "\\/ (x = 7 /\\ PrintT(x) /\\ x' = 8)";
+    for (name, condition, is_after, other) in [
+        ("after", "p", true, ""),
+        ("before", "p", false, ""),
+        ("call", "Same(p)", false, ""),
+        ("case", "(CASE i > 0 -> p)", false, ""),
+        ("effect_elsewhere", "p", false, printing),
     ] {
+        let conditions = format!("\\A i \\in 1..40 : ({condition} \\/ i > 0)");
+        let steps = match is_after {
+            true => format!("x' = x + 1 /\\ {conditions}"),
+            false => format!("{conditions} /\\ x' = x + 1"),
+        };
         let body = format!(
-            "VARIABLE x\nGo(p) == {steps}\nInit == x = 0\n\
-             Next == x < 2 /\\ Go(RandomElement({{TRUE}}))"
+            "VARIABLE x\nSame(q) == q\nGo(p) == {steps}\nInit == x = 0\n\
+             Next == (x < 2 /\\ Go(RandomElement({{TRUE}}))) {other}"
         );
         for engine in ENGINES {
             let (code, text) = run(&format!("disjunctions_{name}"), engine, &body, "");

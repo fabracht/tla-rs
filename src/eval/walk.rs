@@ -224,6 +224,8 @@ impl WalkCtx<'_> {
 /// the definition of the replaced constant it names ends: what follows is not nested in it.
 enum Cont<'a> {
     Nil,
+    /// Records that a condition holds, for [`holds_in_steps`].
+    Holds(&'a Cell<bool>),
     Cons(&'a Expr, usize, &'a Cont<'a>),
     Slice(&'a [Expr], usize, &'a Cont<'a>),
     AfterReplacement(&'a Arc<str>, &'a Cont<'a>),
@@ -534,7 +536,7 @@ fn walk_inner(
 ) -> Result<()> {
     if let Expr::Let(name, binding, argument) = node
         && let Some(place) = super::once::place_of(name, binding)
-        && !super::once::is_known(place, env)
+        && !(generates_states(ctx) && super::once::is_known(place, env))
         && !rest_is_condition(env, ctx)
     {
         return walk(argument, cont, env, ctx, run);
@@ -568,11 +570,10 @@ fn walk_inner(
                 && branches_as_action(node, ctx.defs)
                 && branch_runs_side_effect(node, cont, ctx)));
     if holds_argument
-        && !ctx.side_effects.get()
-        && let Some(choosing) = choosing_at_each_step(node, env)
-        && let Ok(holds) = eval_bool(&choosing, env, ctx.defs)
+        && is_made_of_steps(node)
+        && !(branch_runs_side_effect(node, cont, ctx) && branches_as_action(node, ctx.defs))
     {
-        return match holds {
+        return match holds_in_steps(node, env, ctx, run)? {
             true => advance(cont, env, ctx, run),
             false => Ok(()),
         };
@@ -1016,7 +1017,12 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC
 /// generates a state and has assigned every variable. `ENABLED` walks the rest too.
 fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>) -> bool {
-    ctx.require_total && !ctx.partial_successors && every_variable_assigned(env, ctx)
+    generates_states(ctx) && every_variable_assigned(env, ctx)
+}
+
+/// Whether the walk generates states, not the witnesses of an `ENABLED`.
+fn generates_states(ctx: &WalkCtx<'_>) -> bool {
+    ctx.require_total && !ctx.partial_successors
 }
 
 /// Whether walking `node` could name the action of the transition it yields,
@@ -1178,7 +1184,7 @@ fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> b
     let mut runs = performs_side_effect(node, defs);
     while !runs {
         match current {
-            Cont::Nil => break,
+            Cont::Nil | Cont::Holds(_) => break,
             Cont::Cons(head, _, tail) => {
                 runs = performs_side_effect(head, defs);
                 current = tail;
@@ -1202,56 +1208,109 @@ fn branches_as_action(node: &Expr, defs: &Definitions) -> bool {
             Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..)
         )
     };
-    reaches_as_action(node, &branches, defs, &mut Reached::default())
+    reaches_with_steps(|reached| reaches_as_action(node, &branches, defs, reached))
 }
 
 /// Whether walking `node` reaches an argument or a `LET` definition that can have another value
 /// or an effect at each use, as a step: TLC evaluates it there each time and keeps no value.
 fn has_argument_as_step(node: &Expr, defs: &Definitions) -> bool {
     let varies = |expr: &Expr| super::once::may_vary(expr, defs);
+    let is_step = |name: &Arc<str>, place: usize| {
+        reaches_with_steps(|reached| takes_as_step(name, place, defs, reached))
+    };
     let is_argument = |part: &Expr| match part {
         Expr::Let(name, binding, _) if super::once::place_of(name, binding).is_some() => true,
         Expr::Let(name, binding, body) => {
-            varies(binding) && uses_as_step(name, body, defs, &mut Reached::default())
+            varies(binding) && reaches_with_steps(|reached| uses_as_step(name, body, defs, reached))
         }
-        Expr::FnCall(name, args) => (args.iter().enumerate()).any(|(place, arg)| {
-            varies(arg) && takes_as_step(name, place, defs, &mut Reached::default())
-        }),
-        Expr::CustomOp(name, left, right) => {
-            [left, right].into_iter().enumerate().any(|(place, arg)| {
-                varies(arg) && takes_as_step(name, place, defs, &mut Reached::default())
-            })
+        Expr::FnCall(name, args) => {
+            (args.iter().enumerate()).any(|(place, arg)| varies(arg) && is_step(name, place))
         }
+        Expr::CustomOp(name, left, right) => [left, right]
+            .into_iter()
+            .enumerate()
+            .any(|(place, arg)| varies(arg) && is_step(name, place)),
         _ => false,
     };
-    reaches_as_action(node, &is_argument, defs, &mut Reached::default())
+    reaches_with_steps(|reached| reaches_as_action(node, &is_argument, defs, reached))
 }
 
-/// `node` with each argument that is a step in it, and has no value yet, written out: its value
-/// there is not kept, and without a side effect the disjuncts of `node` need no walk of their
-/// own. `None` when a part that is not a step uses such an argument, whose value is kept.
-fn choosing_at_each_step(node: &Expr, env: &Env) -> Option<Expr> {
-    let uses_argument = |part: &Expr| match part {
-        Expr::Let(name, binding, _) => super::once::place_of(name, binding)
-            .is_some_and(|place| !super::once::is_known(place, env)),
-        _ => false,
+/// Whether the parts of `node` in action position are steps that [`holds_in_steps`] goes into.
+fn is_made_of_steps(node: &Expr) -> bool {
+    matches!(
+        node,
+        Expr::And(..)
+            | Expr::Or(..)
+            | Expr::If(..)
+            | Expr::Implies(..)
+            | Expr::Case(_)
+            | Expr::Forall(..)
+            | Expr::Exists(..)
+    )
+}
+
+/// Whether `node`, which assigns nothing, holds with each argument that is a step in it walked
+/// at its use. The rest of the action is walked once for it, not for every way it holds.
+fn holds_in_steps(
+    node: &Expr,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<bool> {
+    let mut holds_with = |name: &Arc<str>, value, body, env: &mut Env| {
+        let holds = Cell::new(false);
+        walk_with_value(name, value, body, &Cont::Holds(&holds), env, ctx, run)?;
+        Ok(holds.get())
     };
-    let is_plain = |part: &Expr| !super::visit_subexpressions(part, &uses_argument);
-    let plain = |part: &Expr| is_plain(part).then(|| Box::new(part.clone()));
-    let steps = |part: &Expr| choosing_at_each_step(part, env).map(Box::new);
     match node {
-        Expr::Let(_, _, argument) if uses_argument(node) => Some(argument.as_ref().clone()),
-        Expr::And(l, r) => Some(Expr::And(steps(l)?, steps(r)?)),
-        Expr::Or(l, r) => Some(Expr::Or(steps(l)?, steps(r)?)),
-        Expr::Implies(l, r) => Some(Expr::Implies(plain(l)?, steps(r)?)),
-        Expr::If(condition, l, r) => Some(Expr::If(plain(condition)?, steps(l)?, steps(r)?)),
         Expr::Forall(name, set, body) => {
-            Some(Expr::Forall(name.clone(), plain(set)?, steps(body)?))
+            for value in eval_elements(set, env, ctx.defs)? {
+                if !holds_with(name, value, body, env)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
         }
         Expr::Exists(name, set, body) => {
-            Some(Expr::Exists(name.clone(), plain(set)?, steps(body)?))
+            for value in eval_elements(set, env, ctx.defs)? {
+                if holds_with(name, value, body, env)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
         }
-        _ => is_plain(node).then(|| node.clone()),
+        _ => {}
+    }
+    let mut holds = |part: &Expr, env: &mut Env| {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+            holds_in_steps(part, env, ctx, run)
+        })
+    };
+    match node {
+        Expr::And(l, r) => Ok(holds(l, env)? && holds(r, env)?),
+        Expr::Or(l, r) => Ok(holds(l, env)? || holds(r, env)?),
+        Expr::Implies(premise, conclusion) => {
+            Ok(!eval_bool(premise, env, ctx.defs)? || holds(conclusion, env)?)
+        }
+        Expr::If(condition, then_branch, else_branch) => {
+            match eval_bool(condition, env, ctx.defs)? {
+                true => holds(then_branch, env),
+                false => holds(else_branch, env),
+            }
+        }
+        Expr::Case(branches) => {
+            for (guard, body) in branches {
+                if eval_bool(guard, env, ctx.defs)? {
+                    return holds(body, env);
+                }
+            }
+            Err(EvalError::domain_error("CASE: no matching branch"))
+        }
+        _ => {
+            let holds = Cell::new(false);
+            walk(node, &Cont::Holds(&holds), env, ctx, run)?;
+            Ok(holds.get())
+        }
     }
 }
 
@@ -1261,6 +1320,28 @@ struct Reached {
     definitions: Vec<Arc<str>>,
     /// Operators with the place of the parameter that [`uses_as_step`] looked for.
     parameters: Vec<(Arc<str>, usize)>,
+    /// Those of them that use it as a step.
+    steps: Vec<(Arc<str>, usize)>,
+}
+
+/// Whether `reaches` holds, asked again as long as it finds more operators that use a parameter
+/// as a step: one that is asked about while it is looked at counts as none that does.
+fn reaches_with_steps(reaches: impl Fn(&mut Reached) -> bool) -> bool {
+    let mut steps = Vec::new();
+    loop {
+        let known = steps.len();
+        let mut reached = Reached {
+            steps,
+            ..Reached::default()
+        };
+        if reaches(&mut reached) {
+            return true;
+        }
+        steps = reached.steps;
+        if steps.len() == known {
+            return false;
+        }
+    }
 }
 
 /// Whether walking `body` reaches a use of its parameter or `LET` definition `name` as a step.
@@ -1269,17 +1350,14 @@ fn uses_as_step(name: &Arc<str>, body: &Expr, defs: &Definitions, reached: &mut 
         Expr::Var(used) | Expr::FnCall(used, _) | Expr::CustomOp(used, ..) => used == name,
         _ => false,
     };
-    let mut inside = Reached {
-        definitions: Vec::new(),
-        parameters: std::mem::take(&mut reached.parameters),
-    };
-    let is_used = reaches_as_action(body, &is_use, defs, &mut inside);
-    reached.parameters = inside.parameters;
+    let around = std::mem::take(&mut reached.definitions);
+    let is_used = reaches_as_action(body, &is_use, defs, reached);
+    reached.definitions = around;
     is_used
 }
 
-/// Whether the operator `name` uses the argument in `place` as a step. One that is looked at
-/// already, as in a recursive operator, adds no use.
+/// Whether the operator `name` uses the argument in `place` as a step, as far as
+/// [`reaches_with_steps`] knows.
 fn takes_as_step(name: &Arc<str>, place: usize, defs: &Definitions, reached: &mut Reached) -> bool {
     let Some((params, body)) = defs.get(name) else {
         return true;
@@ -1288,11 +1366,18 @@ fn takes_as_step(name: &Arc<str>, place: usize, defs: &Definitions, reached: &mu
         return true;
     };
     let parameter = (name.clone(), place);
+    if reached.steps.contains(&parameter) {
+        return true;
+    }
     if reached.parameters.contains(&parameter) {
         return false;
     }
-    reached.parameters.push(parameter);
-    uses_as_step(param, body, defs, reached)
+    reached.parameters.push(parameter.clone());
+    let is_step = uses_as_step(param, body, defs, reached);
+    if is_step {
+        reached.steps.push(parameter);
+    }
+    is_step
 }
 
 /// Whether `is_found` holds for a part of `node` in action position: reached through
@@ -1311,7 +1396,10 @@ fn reaches_as_action(
     match node {
         Expr::And(l, r) | Expr::Or(l, r) | Expr::If(_, l, r) => reaches(l) || reaches(r),
         Expr::Let(name, binding, body) => {
-            reaches(body) || (reaches(binding) && uses_as_step(name, body, defs, reached))
+            reaches(body)
+                || reaches_through(binding, is_found, defs, reached, |reached| {
+                    uses_as_step(name, body, defs, reached)
+                })
         }
         Expr::Case(branches) => branches.iter().any(|(_, body)| reaches(body)),
         Expr::Forall(_, _, body)
@@ -1323,8 +1411,9 @@ fn reaches_as_action(
         Expr::Var(name) => definition_reaches(name, is_found, defs, reached),
         Expr::FnCall(name, args) => {
             (args.iter().enumerate()).any(|(place, arg)| {
-                reaches_as_action(arg, is_found, defs, reached)
-                    && takes_as_step(name, place, defs, reached)
+                reaches_through(arg, is_found, defs, reached, |reached| {
+                    takes_as_step(name, place, defs, reached)
+                })
             }) || definition_reaches(name, is_found, defs, reached)
         }
         Expr::CustomOp(name, left, right) => {
@@ -1332,6 +1421,26 @@ fn reaches_as_action(
         }
         _ => false,
     }
+}
+
+/// Whether `arg` reaches it and `is_step` tells that `arg` is a step where it is used. When it
+/// is none, the definitions that `arg` reaches it through are still to be looked at elsewhere.
+fn reaches_through(
+    arg: &Expr,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    reached: &mut Reached,
+    is_step: impl FnOnce(&mut Reached) -> bool,
+) -> bool {
+    let looked_at = reached.definitions.len();
+    if !reaches_as_action(arg, is_found, defs, reached) {
+        return false;
+    }
+    let is_step = is_step(reached);
+    if !is_step {
+        reached.definitions.truncate(looked_at);
+    }
+    is_step
 }
 
 fn definition_reaches(
@@ -1387,6 +1496,10 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
         },
         Cont::AfterReplacement(name, tail) => {
             after_replacement(name, || advance(tail, env, ctx, run))
+        }
+        Cont::Holds(holds) => {
+            holds.set(true);
+            Ok(())
         }
         Cont::Nil => emit(env, ctx, run),
     }

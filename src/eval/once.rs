@@ -166,6 +166,18 @@ pub(super) fn any_place() -> bool {
     VALUES.with(|values| !values.borrow().is_empty())
 }
 
+/// Whether `expr` uses an argument that is evaluated once and has no value yet. It gets one only
+/// where it is used, not for a parameter or `LET` definition that nothing reads.
+pub(super) fn is_awaited(expr: &Expr, env: &Env) -> bool {
+    any_place()
+        && super::visit_subexpressions(expr, &|part| match part {
+            Expr::Let(name, binding, _) => {
+                place_of(name, binding).is_some_and(|place| !is_known(place, env))
+            }
+            _ => false,
+        })
+}
+
 /// Whether an earlier use of the argument gave the value in `place`, which counts in `env`.
 pub(super) fn is_known(place: usize, env: &Env) -> bool {
     known_in(place, env).is_some()
