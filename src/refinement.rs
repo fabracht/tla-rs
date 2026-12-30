@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
     Definitions, EvalError, after_step_from, eval, free_names, resolved_instance_def_names,
-    resolved_instance_vars,
+    resolved_instance_vars, uses_run_dependent_builtin,
 };
 use crate::intern::primed_name;
 
@@ -38,7 +38,7 @@ fn is_next_name(name: &str) -> bool {
 /// The variables whose values an abstract `module` with these `definitions` observes: its own,
 /// and of those that a module around it declares the ones that its `Init` or `Next` uses. All of
 /// them if these use a name that is not known here, or a constant for which `given`, the `WITH`
-/// of the instance, does not have an expression without names.
+/// of the instance, does not have an expression without names that has one value in a run.
 pub(crate) fn observed_variables(
     module: &Spec,
     definitions: &Definitions,
@@ -52,7 +52,10 @@ pub(crate) fn observed_variables(
     let is_fixed = |constant: &Arc<str>| {
         given
             .iter()
-            .any(|(target, value)| target == constant && free_names(value, &[]).is_empty())
+            .filter(|(target, _)| target == constant)
+            .any(|(_, value)| {
+                free_names(value, &[]).is_empty() && !uses_run_dependent_builtin(value, definitions)
+            })
     };
     let is_known = |name: &Arc<str>| {
         definitions.contains_key(name)

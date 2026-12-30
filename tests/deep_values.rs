@@ -489,6 +489,7 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
     for (given, expected) in [
         (" WITH c <- 1", HOLDS),
         (" WITH c <- x", PROPERTY_VIOLATED),
+        (" WITH c <- TLCGet(\"level\")", PROPERTY_VIOLATED),
         ("", PROPERTY_VIOLATED),
     ] {
         let body = format!(
