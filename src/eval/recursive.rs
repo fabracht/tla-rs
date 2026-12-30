@@ -550,7 +550,9 @@ fn eval_with_memo_inner(
                 local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));
                 return eval_with_memo(body, env, &local_defs, function);
             }
-            if matches!(binding.as_ref(), Expr::FnDef(..)) {
+            if matches!(binding.as_ref(), Expr::FnDef(..))
+                || super::once::place_of(var, binding).is_some()
+            {
                 return eval(expr, env, defs);
             }
             if crate::substitution::is_read_by_instance(var, body) {

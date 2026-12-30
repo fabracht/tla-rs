@@ -2057,10 +2057,37 @@ fn fn_call_value(
         {
             return eval_substituted(body, params, args, env, defs);
         }
+        if args.iter().any(|arg| super::once::is_awaited(arg, env))
+            && !(params.iter()).any(|param| crate::substitution::is_read_by_instance(param, body))
+        {
+            return eval_awaited(body, params, args, env, defs);
+        }
         eval_call(body, params, args, env, defs, defs, false)
     } else {
         Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
     }
+}
+
+/// The value of a call with an argument that uses one without a value yet
+/// ([`super::once::is_awaited`]): `body` gets it as it is written, evaluated once if it is used at
+/// all, and the values of the others.
+fn eval_awaited(
+    body: &Expr,
+    params: &[Arc<str>],
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let args = std::borrow::Cow::Borrowed(args);
+    let (args, _places) = super::once::evaluated_once(params, body, args, env, (defs, defs));
+    let (awaited, others): (Vec<_>, Vec<_>) = params
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .partition(|(_, arg)| super::once::is_awaited(arg, env));
+    let body = Arc::new(crate::substitution::substitute_expr(body, &awaited));
+    let (params, args): (Vec<_>, Vec<_>) = others.into_iter().unzip();
+    eval_call(&body, &params, &args, env, defs, defs, false)
 }
 
 fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2707,6 +2734,9 @@ fn let_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    if let Some(place) = super::once::place_of(var, binding) {
+        return super::once::value_in(place, env, |env| eval(body, env, defs));
+    }
     if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
         let mut local_defs = defs.clone();
         local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));
@@ -2735,6 +2765,7 @@ fn let_value(
         if super::ast_utils::is_operator_reference(binding, env, defs)
             || primed_binding_read_by_enabled(var, binding, body, defs)
             || super::ast_utils::let_reaches_primed(var, binding, body, defs)
+            || super::once::is_awaited(binding, env)
         {
             return eval_let_substituted(var, binding, body, env, defs);
         }

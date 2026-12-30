@@ -16,6 +16,7 @@ mod global_state;
 mod helpers;
 mod infinite_sets;
 mod init;
+mod once;
 mod operator_calls;
 mod random_constants;
 mod recursive;
@@ -86,7 +87,6 @@ pub(crate) use self::walk::{Observed, Observer};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::rejected_argument_of_run;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
@@ -119,7 +119,8 @@ pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
     ReadRegisters, calls_instance, is_changing, is_random_constant, reads_search_data,
-    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_within_step,
+    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_itself_within_step,
+    varies_within_step,
 };
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
