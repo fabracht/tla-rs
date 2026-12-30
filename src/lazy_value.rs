@@ -26,14 +26,23 @@ use crate::ast::{DefinitionMap, Env, Expr, Value};
 use crate::checker::format_value;
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 
+/// The level of the state that an expression is evaluated in, and how many steps that state is
+/// ahead of the one that constants have the level of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRead {
+    pub level: i64,
+    pub ahead: i64,
+}
+
 /// An expression with one name left open, and the values and definitions the rest
-/// of it reads.
+/// of it reads. `level` is the one it was made at, if it reads that.
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub param: Arc<str>,
     pub body: Arc<Expr>,
     pub env: Env,
     pub defs: DefinitionMap,
+    pub level: Option<LevelRead>,
 }
 
 impl PartialEq for Closure {
@@ -42,6 +51,7 @@ impl PartialEq for Closure {
             && self.body == other.body
             && self.env.iter().eq(other.env.iter())
             && self.defs == other.defs
+            && self.level == other.level
     }
 }
 

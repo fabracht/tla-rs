@@ -1233,7 +1233,9 @@ fn replaced_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    within_replacement(name, definition, || eval(definition, env, defs))
+    within_replacement(name, definition, || {
+        super::global_state::at_level_of_constants(|| eval(definition, env, defs))
+    })
 }
 
 fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
