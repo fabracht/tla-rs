@@ -202,13 +202,16 @@ impl RefinementSpec {
         // unprimed concrete state (the current state), so the mapping evaluated
         // there is the current abstract image; a fresh env holds the successor.
         let mut successor_env = self.state_env(base, vars, successor);
+        let mut undecided = None;
         for (_abstract_var, mapping) in &self.mapping {
             let before = eval(mapping, &mut env, defs)?;
             let after = at_next_level(|| eval(mapping, &mut successor_env, defs))?;
-            if !crate::eval::values_equal(&before, &after)? {
-                return Ok(false);
+            match crate::eval::values_equal(&before, &after) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(error) => undecided = undecided.or(Some(error)),
             }
         }
-        Ok(true)
+        undecided.map_or(Ok(true), Err)
     }
 }

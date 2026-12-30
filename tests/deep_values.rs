@@ -326,6 +326,27 @@ fn a_step_between_values_that_cannot_be_compared_is_an_error() {
     }
 }
 
+/// A variable that changes makes a step no stuttering one, also when the values of another one
+/// cannot be compared, whichever is declared first.
+#[test]
+fn a_variable_that_changes_decides_a_step() {
+    for variables in ["a, b", "b, a"] {
+        for given in [
+            "IF x = 1 THEN 1 ELSE \"a\"",
+            "[n \\in Nat |-> IF x > 0 THEN n ELSE 0]",
+        ] {
+            let body = format!(
+                "I == INSTANCE Counter WITH a <- {given}, b <- x\nInit == x = 1\n\
+                 Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\n====\n\
+                 ---- MODULE Counter ----\nVARIABLES {variables}\nInit == TRUE\nNext == FALSE"
+            );
+            let args = ["--check-refinement", "I"];
+            let (code, text) = run("decided", "walker", &body, &args);
+            assert_eq!(code, Some(PROPERTY_VIOLATED), "{variables} {given}: {text}");
+        }
+    }
+}
+
 /// A Boolean is written `TRUE` or `FALSE` (#633).
 #[test]
 fn a_boolean_is_printed_as_tla_writes_it() {
