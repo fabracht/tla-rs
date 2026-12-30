@@ -675,6 +675,7 @@ fn the_innermost_module_around_comes_first() {
         ("Own", "Foo == 1\ns \\o t == 101\na ++ b == 102"),
         ("Counting", "Cardinality(S) == 5"),
         ("Extending", "EXTENDS Bags\nSeen == EmptyBag"),
+        ("Holding", "Pair == <<1, 2>>"),
     ];
     let start = "EXTENDS Integers\nVARIABLE x";
     for (name, body, conjunct) in [
@@ -682,6 +683,13 @@ fn the_innermost_module_around_comes_first() {
             "extended_between",
             "Foo == 2\n---- MODULE Middle ----\nEXTENDS Own\n\
              ---- MODULE Inner ----\nShown == Foo\n====\nJ == INSTANCE Inner\nMid == J!Shown\n====\n\
+             I == INSTANCE Middle",
+            "I!Mid = 1",
+        ),
+        (
+            "selection_extended_between",
+            "Pair == <<4, 7>>\n---- MODULE Middle ----\nEXTENDS Holding\n\
+             ---- MODULE Inner ----\nShown == Pair!1\n====\nJ == INSTANCE Inner\nMid == J!Shown\n====\n\
              I == INSTANCE Middle",
             "I!Mid = 1",
         ),
