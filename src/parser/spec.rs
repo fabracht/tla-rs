@@ -777,6 +777,11 @@ impl Parser {
                         .map(|name| crate::ast::selected_operator_key(name)),
                 )
                 .chain(
+                    self.used_sets
+                        .iter()
+                        .map(|name| crate::ast::used_set_key(name)),
+                )
+                .chain(
                     self.random_constants
                         .iter()
                         .map(|name| crate::ast::random_constant_key(name)),

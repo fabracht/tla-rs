@@ -125,6 +125,24 @@ pub(super) fn name_own(
     named
 }
 
+/// `Nat` and `Int`, if the module around all nested ones uses them as the standard sets.
+pub(super) fn used_sets(
+    tokens: &[Spanned<Token>],
+    bounds: &[NestedModuleBound],
+) -> Vec<&'static str> {
+    let nested = module_ranges(bounds);
+    let is_used = |set: &Token| {
+        tokens.iter().any(|token| {
+            token.value == *set && !nested.iter().any(|range| range.contains(&token.span.start))
+        })
+    };
+    [Token::Nat, Token::Integers]
+        .iter()
+        .filter(|set| is_used(set))
+        .filter_map(|set| builtin_operator(set).map(|(name, _)| name))
+        .collect()
+}
+
 /// The offset of each `INSTANCE` without a name.
 fn unnamed_instances(tokens: &[Spanned<Token>]) -> Vec<u32> {
     tokens

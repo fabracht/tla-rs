@@ -147,6 +147,8 @@ pub enum Token {
     BagOfAll,
     BagCardinality,
     CopiesIn,
+    Nat,
+    Integers,
     BagAdd,
     BagSub,
     SqSubseteq,
@@ -158,7 +160,7 @@ pub enum Token {
 
 /// The built-in operators of the standard modules that the lexer reads as
 /// keywords, with the number of arguments each takes.
-const BUILTIN_OPERATORS: [(Token, &str, usize); 32] = [
+const BUILTIN_OPERATORS: [(Token, &str, usize); 34] = [
     (Token::Cardinality, "Cardinality", 1),
     (Token::IsFiniteSet, "IsFiniteSet", 1),
     (Token::Len, "Len", 1),
@@ -191,6 +193,8 @@ const BUILTIN_OPERATORS: [(Token, &str, usize); 32] = [
     (Token::BagOfAll, "BagOfAll", 2),
     (Token::BagCardinality, "BagCardinality", 1),
     (Token::CopiesIn, "CopiesIn", 2),
+    (Token::Nat, "Nat", 0),
+    (Token::Integers, "Int", 0),
 ];
 
 /// The name and argument count of the built-in operator `token` reads as.
@@ -375,6 +379,8 @@ impl std::fmt::Display for Token {
             Token::SetToBag => write!(f, "`SetToBag`"),
             Token::BagIn => write!(f, "`BagIn`"),
             Token::EmptyBag => write!(f, "`EmptyBag`"),
+            Token::Nat => write!(f, "`Nat`"),
+            Token::Integers => write!(f, "`Int`"),
             Token::BagUnion => write!(f, "`BagUnion`"),
             Token::SubBag => write!(f, "`SubBag`"),
             Token::BagOfAll => write!(f, "`BagOfAll`"),
@@ -1370,6 +1376,8 @@ impl<'a> Lexer<'a> {
                 "SetToBag" => Token::SetToBag,
                 "BagIn" => Token::BagIn,
                 "EmptyBag" => Token::EmptyBag,
+                "Nat" => Token::Nat,
+                "Int" => Token::Integers,
                 "BagUnion" => Token::BagUnion,
                 "SubBag" => Token::SubBag,
                 "BagOfAll" => Token::BagOfAll,

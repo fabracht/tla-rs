@@ -960,13 +960,15 @@ pub fn override_operators(
     let replaced: Vec<(Arc<str>, Arc<str>)> = replaced
         .into_iter()
         .map(|(name, target)| {
-            match assigned
+            let value = assigned
                 .iter()
                 .rev()
                 .find(|(constant, _)| spec.constants.contains(&target) && *constant == target)
-            {
-                Some((_, value)) => {
-                    valued.push((name.clone(), value.clone()));
+                .map(|(_, value)| value.clone())
+                .or_else(|| standard_set(&spec, &target));
+            match value {
+                Some(value) => {
+                    valued.push((name.clone(), value));
                     let renamed = value_definition_name(&name);
                     (name, renamed)
                 }
@@ -1323,10 +1325,12 @@ fn add_module_scoped(
                 "{directive}: '{target}' must take as many arguments as '{name}' ({expected}), not {found}"
             ));
         }
-        let (target, value) = match (constant_value, substituted) {
-            (Some((_, value)), _) => {
+        let constant_value = constant_value.map(|(_, value)| value.clone());
+        let set = || standard_set(spec, substituted.unwrap_or(target));
+        let (target, value) = match (constant_value.or_else(set), substituted) {
+            (Some(value), _) => {
                 let definition = scoped_value_definition_name(name, home.as_ref());
-                let value = scoped_value(definition.clone(), expected, value.clone());
+                let value = scoped_value(definition.clone(), expected, value);
                 (definition, Some(value))
             }
             (None, Some(definition)) => (definition.clone(), None),
@@ -1828,6 +1832,14 @@ fn set_of_numbers(name: &str) -> Option<Value> {
     }
 }
 
+/// The set that the cfg means by the replacement `name`: that of a standard module, if `spec`
+/// has no other meaning of the name.
+fn standard_set(spec: &Spec, name: &Arc<str>) -> Option<Value> {
+    let is_own = spec.constants.contains(name)
+        || cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some();
+    set_of_numbers(name).filter(|_| !is_own)
+}
+
 /// Whether `name` is a built-in set that `spec` does not declare as a constant: a value for
 /// `Nat` or `Int` replaces the operator ([`override_operators`]) and one for `BOOLEAN` or
 /// `STRING` is ignored, as in TLC, so none of them is a value of a constant.
@@ -1837,6 +1849,18 @@ pub fn is_replaced_set(spec: &Spec, name: &str) -> bool {
             .constants
             .iter()
             .any(|constant| constant.as_ref() == name)
+}
+
+/// `spec` with `value` for the operator `name`, if [`override_operators`] gave it another one.
+pub fn with_operator_value(spec: &Spec, name: &str, value: &Value) -> Spec {
+    let mut spec = spec.clone();
+    if let Some((_, body)) = spec
+        .definitions
+        .get_mut(&value_definition_name(&name.into()))
+    {
+        *body = Arc::new(Expr::Lit(value.clone()));
+    }
+    spec
 }
 
 /// `spec` with the operators replaced that `cli_constants` give a value to, for a spec without

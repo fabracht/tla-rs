@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, Quantifier, Value};
+use crate::ast::{Expr, IntDomain, Quantifier, Value};
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 use crate::lexer::Token;
 use crate::standard_operators::standard_application;
@@ -694,6 +694,14 @@ impl Parser {
             Token::EmptyBag => {
                 self.advance();
                 self.parse_postfix_ops(Expr::EmptyBag)
+            }
+            Token::Nat => {
+                self.advance();
+                self.parse_postfix_ops(Expr::Lit(Value::IntSet(IntDomain::Nat)))
+            }
+            Token::Integers => {
+                self.advance();
+                self.parse_postfix_ops(Expr::Lit(Value::IntSet(IntDomain::Int)))
             }
             Token::BagUnion => {
                 self.advance();

@@ -5188,7 +5188,6 @@ fn standard_definitions(
         }
     };
     let named = parser::standard_names()
-        .chain(["Nat", "Int"])
         .filter(|name| {
             crate::stdlib::defining_module(name).is_some_and(|module| {
                 modules.contains(module) && (module != "TLC" || registry.selects_operator(name))

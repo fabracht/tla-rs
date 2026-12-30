@@ -52,33 +52,3 @@ pub(crate) fn definition_seen_through(module: &str, name: &str) -> Option<&'stat
     defining_module(name)
         .filter(|writer| *writer == module || (*writer == "Naturals" && module == "Integers"))
 }
-
-pub fn load_module(name: &str, env: &mut Env) {
-    match name {
-        "Naturals" => load_naturals(env),
-        "Integers" => load_integers(env),
-        "Sequences" => load_sequences(env),
-        "FiniteSets" => load_finitesets(env),
-        "TLC" => load_tlc(env),
-        "Bags" => load_bags(env),
-        "Bits" => {}
-        _ => {}
-    }
-}
-
-fn load_naturals(env: &mut Env) {
-    env.insert(Arc::from("Nat"), Value::IntSet(IntDomain::Nat));
-}
-
-fn load_integers(env: &mut Env) {
-    load_naturals(env);
-    env.insert(Arc::from("Int"), Value::IntSet(IntDomain::Int));
-}
-
-fn load_sequences(_env: &mut Env) {}
-
-fn load_finitesets(_env: &mut Env) {}
-
-fn load_tlc(_env: &mut Env) {}
-
-fn load_bags(_env: &mut Env) {}

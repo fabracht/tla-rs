@@ -4,7 +4,8 @@
 
 use std::process::Command;
 
-/// Every name that the lexer reads as a keyword.
+/// Every name that the lexer reads as a keyword, but `Nat` and `Int`, which these specifications
+/// import with the arithmetic.
 const NAMES: [&str; 32] = [
     "Cardinality",
     "IsFiniteSet",
@@ -39,6 +40,9 @@ const NAMES: [&str; 32] = [
     "BagCardinality",
     "CopiesIn",
 ];
+
+/// A behavior that needs no import.
+const STILL: &str = "Init == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x";
 
 const BEHAVIOR: &str = "Init == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x";
 
@@ -1211,5 +1215,101 @@ fn a_with_reaches_a_definition_around_every_way() {
         );
         let name = format!("every_way_{name}");
         assert_module(&name, &modules, &root, "INVARIANT Inv", 0);
+    }
+}
+
+/// `Nat` and `Int` in an instanced module are the sets that this module imports, whatever the
+/// root has under the name (#778).
+#[test]
+fn an_instance_has_the_number_sets_it_imports() {
+    let user = "EXTENDS Integers\nCONSTANT c\nIn(n) == n \\in Nat /\\ -n \\in Int /\\ c \\in Nat";
+    for (name, root, cfg) in [
+        ("without", "", ""),
+        ("defined", "Nat == {3}\nInt == {3}\n", ""),
+        (
+            "declared",
+            "CONSTANTS Nat, Int\n",
+            "CONSTANTS Nat = {3} Int = {3}",
+        ),
+    ] {
+        for (kind, instance, call) in [
+            ("named", "I == INSTANCE User WITH c <- 5", "I!In(7)"),
+            ("given", "I(k) == INSTANCE User WITH c <- k", "I(5)!In(7)"),
+        ] {
+            let bound = "\\A Nat, Int \\in {{7}} : Nat = Int";
+            let bound = if root.is_empty() { bound } else { "TRUE" };
+            let root = format!("VARIABLE x\n{root}{instance}\n{STILL}\nInv == {call} /\\ {bound}");
+            let name = format!("sets_{name}_{kind}");
+            assert_module(
+                &name,
+                &[("User", user)],
+                &root,
+                &format!("{cfg}\nINVARIANT Inv"),
+                0,
+            );
+        }
+    }
+}
+
+/// The first module imported that has `Nat` gives it, and a constant `Nat` is not the set that a
+/// named instance of `Naturals` has (#868).
+#[test]
+fn the_natural_numbers_do_not_replace_an_own_meaning() {
+    let modules = [("Own", "Nat == {203}"), ("Standard", "EXTENDS Naturals")];
+    for (name, root, cfg) in [
+        (
+            "first",
+            "INSTANCE Own\nINSTANCE Standard\nInv == 5 \\notin Nat",
+            "",
+        ),
+        (
+            "second",
+            "INSTANCE Standard\nINSTANCE Own\nInv == 5 \\in Nat",
+            "",
+        ),
+        (
+            "constant",
+            "CONSTANT Nat\nN == INSTANCE Naturals\nInv == 5 \\notin Nat /\\ 5 \\in N!Nat",
+            "CONSTANT Nat = {703}",
+        ),
+    ] {
+        let root = format!("VARIABLE x\n{root}\n{STILL}");
+        let cfg = format!("{cfg}\nINVARIANT Inv");
+        assert_module(&format!("own_set_{name}"), &modules, &root, &cfg, 0);
+    }
+}
+
+/// `Nat` and `Int` are unknown without an import, also in a definition that nothing uses.
+#[test]
+fn the_number_sets_have_to_be_imported() {
+    for (name, imports, used, expected) in [
+        ("none", "", "Nat", 150),
+        ("naturals", "EXTENDS Naturals", "Int", 150),
+        ("sequences", "EXTENDS Sequences", "Nat", 150),
+        ("named", "N == INSTANCE Naturals", "Nat", 150),
+        ("integers", "EXTENDS Integers", "Nat", 0),
+        ("through", "INSTANCE Standard", "Nat", 0),
+        ("selected", "N == INSTANCE Naturals", "N!Nat", 0),
+        (
+            "in_instance",
+            "EXTENDS Naturals\nI == INSTANCE Without",
+            "Nat",
+            150,
+        ),
+    ] {
+        let root = format!("{imports}\nVARIABLE x\nUnused == {used}\n{STILL}");
+        let modules = [("Standard", "EXTENDS Naturals"), ("Without", "Set == Nat")];
+        assert_module(&format!("imported_{name}"), &modules, &root, "", expected);
+    }
+}
+
+/// The cfg can put `Int` in the place of an operator, everywhere or in one module.
+#[test]
+fn an_operator_can_be_replaced_by_a_number_set() {
+    let modules = [("Lib", "EXTENDS Integers\nOp == {1}\nInLib == -7 \\in Op")];
+    let root = format!("EXTENDS Integers, Lib\nVARIABLE x\n{STILL}\nInv == InLib /\\ -7 \\in Op");
+    for (name, target) in [("everywhere", "Int"), ("scoped", "[Lib] Int")] {
+        let cfg = format!("CONSTANT Op <- {target}\nINVARIANT Inv");
+        assert_module(&format!("replaced_{name}"), &modules, &root, &cfg, 0);
     }
 }
