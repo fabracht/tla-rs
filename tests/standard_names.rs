@@ -270,6 +270,492 @@ fn a_nested_module_has_names_of_its_own() {
     assert_holds("nested", &[], &modules, &conjuncts);
 }
 
+/// The definitions that a nested module extends come before those of the modules around it,
+/// which come before what it instances (#867, #863).
+#[test]
+fn a_nested_module_takes_what_it_extends_first() {
+    let modules = [
+        ("Own", "EXTENDS Integers\nFoo == 1\nG(a) == a + 1"),
+        ("Through", "EXTENDS Sequences"),
+    ];
+    let nested = |around: &str, module: &str| {
+        format!(
+            "EXTENDS Integers\nVARIABLE x\n{around}\n\
+             ---- MODULE Inside ----\n{module}\n====\nI == INSTANCE Inside"
+        )
+    };
+    let around = "Foo == 2\nG == 5\nLen(s) == 300\ns \\o t == 8\nEmptyBag == 4\nUses == Foo + 10";
+    let shown = "Shown == <<Foo, G(1), Uses>>";
+    for (name, module, seen, beside) in [
+        (
+            "own",
+            format!("EXTENDS Own\n{shown}"),
+            "<<1, 2, 12>>",
+            "Foo = 2 /\\ G = 5",
+        ),
+        (
+            "instanced",
+            "INSTANCE Own\nShown == Foo".into(),
+            "2",
+            "Foo = 2",
+        ),
+        (
+            "len",
+            "EXTENDS Sequences\nShown == Len(<<1, 2>>)".into(),
+            "2",
+            "Len(<<1>>) = 300",
+        ),
+        (
+            "through",
+            "EXTENDS Through\nShown == Len(<<1, 2>>)".into(),
+            "2",
+            "Len(<<1>>) = 300",
+        ),
+        (
+            "infix",
+            "EXTENDS Sequences\nShown == <<3>> \\o <<4>>".into(),
+            "<<3, 4>>",
+            "(1 \\o 2) = 8",
+        ),
+        (
+            "bag",
+            "EXTENDS Bags\nShown == EmptyBag".into(),
+            "<<>>",
+            "EmptyBag = 4",
+        ),
+        (
+            "deeper",
+            "EXTENDS Own\n---- MODULE Deeper ----\nSeen == Foo\n====\n\
+             D == INSTANCE Deeper\nShown == <<Foo, D!Seen>>"
+                .into(),
+            "<<1, 1>>",
+            "Foo = 2",
+        ),
+    ] {
+        let conjuncts = [format!("I!Shown = {seen}"), beside.into()];
+        let name = format!("extends_first_{name}");
+        assert_holds(&name, &modules, &nested(around, &module), &conjuncts);
+    }
+    let around = "Foo == 2\nLen(s) == 300\nMine == 50\nCount(s) == 50";
+    let shown = "EXTENDS Own, Sequences\nShown == <<Foo, Len(<<1, 2>>)>>";
+    let root = nested(around, shown);
+    for (name, scope, value) in [
+        ("plain", "", "<<50, 50, 1, 2>>"),
+        ("root", "[Spec] ", "<<50, 50, 1, 2>>"),
+    ] {
+        let cfg =
+            format!("INVARIANT Inv\nCONSTANT Foo <- {scope}Mine\nCONSTANT Len <- {scope}Count");
+        let seen = "<<Foo, Len(<<1>>), I!Shown[1], I!Shown[2]>>";
+        let definitions = format!("{root}\nInv == {seen} = {value}");
+        let name = format!("extends_first_replaced_{name}");
+        assert_exit(&name, &modules, &definitions, &cfg, 0);
+    }
+}
+
+/// A definition around a nested module reads the names of its own module, also when the nested
+/// module that uses it extends one with the same name.
+#[test]
+fn a_definition_around_keeps_its_names_in_a_nested_module() {
+    let extended = [(
+        "Own",
+        "EXTENDS Integers\nc == 1\nf == [n \\in 0..5 |-> 100]\nRECURSIVE Down(_)\n\
+         Down(n) == IF n = 0 THEN 1 ELSE Down(n - 1)\na ++ b == a + b",
+    )];
+    let nested = |around: &str, shown: &str, instance: &str| {
+        format!(
+            "EXTENDS Integers\nVARIABLE x\n{around}\n---- MODULE Inside ----\nEXTENDS Own\n\
+             Shown == {shown}\n====\nI == INSTANCE Inside{instance}"
+        )
+    };
+    for (name, around, shown, conjunct) in [
+        (
+            "constant",
+            "CONSTANT c\nUses(n) == n * c",
+            "<<Uses(3), c>>",
+            "<<21, 1>>",
+        ),
+        (
+            "function",
+            "f[n \\in 0..5] == n * 2\nUses == f[3]",
+            "<<Uses, f[3]>>",
+            "<<6, 100>>",
+        ),
+        (
+            "recursive",
+            "RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN 100 ELSE Down(n - 1)\n\
+             Uses(n) == Down(n)",
+            "<<Uses(3), Down(1)>>",
+            "<<100, 1>>",
+        ),
+        (
+            "infix",
+            "a ++ b == a * b\nUses(n) == n ++ 6",
+            "<<Uses(3), 3 ++ 6>>",
+            "<<18, 9>>",
+        ),
+        (
+            "twice",
+            "f[n \\in 0..5] == n * 2\nUses == f[3]\nMore == Uses + 1",
+            "<<More, f[3]>>",
+            "<<7, 100>>",
+        ),
+    ] {
+        let definitions = format!("{}\nInv == I!Shown = {conjunct}", nested(around, shown, ""));
+        let constant = if name == "constant" {
+            "CONSTANT c = 7"
+        } else {
+            ""
+        };
+        let cfg = format!("INVARIANT Inv\n{constant}");
+        assert_exit(&format!("around_{name}"), &extended, &definitions, &cfg, 0);
+    }
+    let variable = "EXTENDS Integers\nVARIABLES x, c\nSmall == c < 3\nMore == c < 3 /\\ c' = c + 1\n\
+                    ---- MODULE Inside ----\nEXTENDS Own\nSafe == Small\nStep == More\n====\n\
+                    I == INSTANCE Inside\nInit == x = 0 /\\ c = 0\nNext == I!Step /\\ UNCHANGED x\n\
+                    Inv == I!Safe";
+    let cfg = "INVARIANT Inv";
+    let variable = format!("{variable}\nSpec == Init /\\ [][Next]_<<x, c>>");
+    assert_module("around_variable", &extended, &variable, cfg, 12);
+}
+
+/// The same when the definition around calls through an instance of that name, or has the name
+/// from a module that is imported around.
+#[test]
+fn a_definition_around_keeps_its_instances_and_imports_in_a_nested_module() {
+    let modules = [
+        (
+            "Own",
+            "EXTENDS Integers\nQ(z) == z\nJ == 11\nFoo == 1\nK == INSTANCE Other",
+        ),
+        ("Other", "Val == 5"),
+        ("Value", "EXTENDS Integers\nCONSTANT k\nVal == k + 100"),
+        ("Around", "Foo == 7"),
+        ("Counts", "Len(a) == 9"),
+    ];
+    for (name, extends, around, inside, shown, conjunct) in [
+        (
+            "arguments",
+            "Integers",
+            "Q(z) == INSTANCE Value WITH k <- z\nUses(z) == Q(z)!Val",
+            "Own",
+            "<<Uses(3), Q(3)>>",
+            "<<103, 3>>",
+        ),
+        (
+            "static",
+            "Integers",
+            "J == INSTANCE Value WITH k <- 2\nUses(z) == J!Val + z",
+            "Own",
+            "<<Uses(3), J>>",
+            "<<105, 11>>",
+        ),
+        (
+            "both",
+            "Integers",
+            "K == INSTANCE Value WITH k <- 2\nUses(z) == K!Val + z",
+            "Own",
+            "<<Uses(3), K!Val>>",
+            "<<105, 5>>",
+        ),
+        (
+            "extended",
+            "Integers, Around",
+            "Uses == Foo * 10",
+            "Own",
+            "<<Uses, Foo>>",
+            "<<70, 1>>",
+        ),
+        (
+            "instanced",
+            "Integers",
+            "INSTANCE Around\nUses == Foo * 10",
+            "Own",
+            "<<Uses, Foo>>",
+            "<<70, 1>>",
+        ),
+        (
+            "standard",
+            "Integers, Counts",
+            "Uses == Len(0) * 10",
+            "Sequences",
+            "<<Uses, Len(<<1>>)>>",
+            "<<90, 1>>",
+        ),
+    ] {
+        let definitions = format!(
+            "EXTENDS {extends}\nVARIABLE x\n{around}\n---- MODULE Inside ----\nEXTENDS {inside}\n\
+             Shown == {shown}\n====\nI == INSTANCE Inside\nInv == I!Shown = {conjunct}"
+        );
+        assert_exit(
+            &format!("import_{name}"),
+            &modules,
+            &definitions,
+            "INVARIANT Inv",
+            0,
+        );
+    }
+}
+
+/// A selected part of a definition around, and one that uses a standard operator that the nested
+/// module has another definition of, keep their meaning too, at any depth.
+#[test]
+fn a_selection_of_a_definition_around_keeps_its_meaning_in_a_nested_module() {
+    let modules = [
+        (
+            "Own",
+            "EXTENDS Integers\nFoo == 1\nJ == 11\nLen(s) == 300\nf == [n \\in 0..5 |-> 100]\n\
+             a ++ b == a + b\na \\o b == 8",
+        ),
+        ("Around", "Foo == 7"),
+    ];
+    for (name, extends, around, shown, conjunct) in [
+        (
+            "argument",
+            "Integers",
+            "Foo == 2\nUses(n) == <<Foo + n, 0>>",
+            "<<Uses(5)!1, Foo>>",
+            "<<7, 1>>",
+        ),
+        (
+            "function",
+            "Integers",
+            "f[n \\in 0..5] == n * 2\nUses == <<f[3], 1>>",
+            "<<Uses!1, f[3]>>",
+            "<<6, 100>>",
+        ),
+        (
+            "infix",
+            "Integers",
+            "a ++ b == a * b\nUses == <<3 ++ 6, 1>>",
+            "<<Uses!1, 3 ++ 6>>",
+            "<<18, 9>>",
+        ),
+        (
+            "label",
+            "Integers",
+            "Foo == 2\nUses == lab:: Foo + 10",
+            "<<Uses!lab, Foo>>",
+            "<<12, 1>>",
+        ),
+        (
+            "twice",
+            "Integers",
+            "Foo == 2\nMore == Foo * 100\nUses == <<More, <<Foo, 4>>>>",
+            "<<Uses!1, Uses!2!1, Foo>>",
+            "<<200, 2, 1>>",
+        ),
+        (
+            "imported",
+            "Integers, Around",
+            "Uses == <<Foo, 1>>",
+            "<<Uses!1, Foo>>",
+            "<<7, 1>>",
+        ),
+        (
+            "instance",
+            "Integers",
+            "J == INSTANCE Around\nUses == <<J!Foo, 1>>",
+            "<<Uses!1, J>>",
+            "<<7, 11>>",
+        ),
+        (
+            "standard",
+            "Integers, Sequences",
+            "Uses == <<Len(<<7>>), 3>>",
+            "<<Uses, Uses!1, Len(<<7>>)>>",
+            "<<<<1, 3>>, 1, 300>>",
+        ),
+        (
+            "concatenation",
+            "Integers, Sequences",
+            "Uses == <<1>> \\o <<2>>",
+            "<<Uses, 1 \\o 2>>",
+            "<<<<1, 2>>, 8>>",
+        ),
+        (
+            "local",
+            "Integers",
+            "LOCAL INSTANCE Sequences\nUses == Len(<<7>>)",
+            "<<Uses, Len(<<7>>)>>",
+            "<<1, 300>>",
+        ),
+    ] {
+        let direct = format!(
+            "---- MODULE Inside ----\nEXTENDS Own\nShown == {shown}\n====\nI == INSTANCE Inside"
+        );
+        let deeper = format!(
+            "---- MODULE Middle ----\nEXTENDS Own\n---- MODULE Inside ----\nShown == {shown}\n\
+             ====\nN == INSTANCE Inside\nShown == N!Shown\n====\nI == INSTANCE Middle"
+        );
+        for (depth, nested) in [("direct", direct), ("deeper", deeper)] {
+            let definitions = format!(
+                "EXTENDS {extends}\nVARIABLE x\n{around}\n{nested}\nInv == I!Shown = {conjunct}"
+            );
+            assert_exit(
+                &format!("select_{name}_{depth}"),
+                &modules,
+                &definitions,
+                "INVARIANT Inv",
+                0,
+            );
+        }
+    }
+}
+
+/// A constant or a variable of the module that a nested one extends comes before a definition
+/// around it, so a `WITH` gives its value, and a definition before an instance of that name.
+#[test]
+fn an_extended_constant_comes_before_a_definition_around() {
+    let modules = [
+        ("Constant", "CONSTANT c"),
+        ("Variable", "VARIABLE c"),
+        ("Value", "V == 1\nc == 9"),
+        ("Instance", "c == INSTANCE Value"),
+    ];
+    for (name, around, extended, shown, instance) in [
+        (
+            "constant",
+            "c == 3",
+            "Constant",
+            "c",
+            "I == INSTANCE Inside WITH c <- 9",
+        ),
+        (
+            "variable",
+            "c == 3",
+            "Variable",
+            "c",
+            "I == INSTANCE Inside WITH c <- 9",
+        ),
+        (
+            "parameter",
+            "c == 3",
+            "Constant",
+            "c",
+            "P(q) == INSTANCE Inside WITH c <- q\nInv == P(9)!Shown = 9",
+        ),
+        (
+            "instance",
+            "c == 3",
+            "Instance",
+            "c!V + 8",
+            "I == INSTANCE Inside",
+        ),
+        (
+            "definition",
+            "c == INSTANCE Value",
+            "Value",
+            "c",
+            "I == INSTANCE Inside",
+        ),
+    ] {
+        let invariant = match name {
+            "parameter" => "",
+            _ => "\nInv == I!Shown = 9",
+        };
+        let definitions = format!(
+            "EXTENDS Integers\nVARIABLE x\n{around}\n---- MODULE Inside ----\n\
+             EXTENDS Integers, {extended}\nShown == {shown}\n====\n{instance}{invariant}"
+        );
+        let name = format!("extended_before_{name}");
+        assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+}
+
+/// Of the modules around a nested one, the innermost comes first with all that it has: its own
+/// definitions, then what it extends, then what it instances. A module that extends a standard
+/// module keeps its operator where the cfg replaces another definition of the name.
+#[test]
+fn the_innermost_module_around_comes_first() {
+    let modules = [
+        ("Own", "Foo == 1\ns \\o t == 101\na ++ b == 102"),
+        ("Counting", "Cardinality(S) == 5"),
+        ("Extending", "EXTENDS Bags\nSeen == EmptyBag"),
+    ];
+    let start = "EXTENDS Integers\nVARIABLE x";
+    for (name, body, conjunct) in [
+        (
+            "extended_between",
+            "Foo == 2\n---- MODULE Middle ----\nEXTENDS Own\n\
+             ---- MODULE Inner ----\nShown == Foo\n====\nJ == INSTANCE Inner\nMid == J!Shown\n====\n\
+             I == INSTANCE Middle",
+            "I!Mid = 1",
+        ),
+        (
+            "infix_extended_twice",
+            "s \\o t == 5\n---- MODULE Middle ----\nEXTENDS Sequences\n\
+             ---- MODULE Inner ----\nEXTENDS Own\nShown == <<1>> \\o <<2>>\n====\n\
+             J == INSTANCE Inner\nMid == <<J!Shown, <<1>> \\o <<2>>>>\n====\n\
+             I == INSTANCE Middle",
+            "I!Mid = <<101, <<1, 2>>>>",
+        ),
+        (
+            "standard_between",
+            "LOCAL INSTANCE Counting\n---- MODULE Middle ----\nEXTENDS FiniteSets\n\
+             ---- MODULE Inner ----\nEXTENDS Counting\nShown == Cardinality({1})\n====\n\
+             J == INSTANCE Inner\nMid == J!Shown\n====\nI == INSTANCE Middle",
+            "I!Mid = 5",
+        ),
+        (
+            "infix_beside_local_instance",
+            "a ++ b == 5\nLOCAL INSTANCE Own\n---- MODULE Inner ----\nShown == 1 ++ 2\n====\n\
+             LOCAL INSTANCE Inner",
+            "Shown = 5",
+        ),
+        (
+            "name_beside_local_instance",
+            "Foo == 5\nLOCAL INSTANCE Own\n---- MODULE Inner ----\nShown == Foo\n====\n\
+             LOCAL INSTANCE Inner",
+            "Shown = 5",
+        ),
+    ] {
+        let name = format!("innermost_{name}");
+        let definitions = format!("{start}\n{body}\nInv == {conjunct}");
+        assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+    let replaced = format!(
+        "{start}\nRep == 77\n---- MODULE Middle ----\nEmptyBag == 105\n\
+         ---- MODULE Inner ----\nEXTENDS Bags\nShown == EmptyBag\n====\n\
+         J == INSTANCE Inner\nMid == <<J!Shown, EmptyBag>>\n====\nLOCAL INSTANCE Middle\n\
+         Inv == <<Mid, EmptyBag>> = <<<<<<>>, 77>>, 77>>"
+    );
+    let cfg = "INVARIANT Inv\nCONSTANT EmptyBag <- [Spec] Rep";
+    assert_exit("innermost_replaced", &[], &replaced, cfg, 0);
+}
+
+/// A standard module that another one uses is a module of the specification, which the cfg can
+/// name in a scoped replacement (#869).
+#[test]
+fn a_scoped_replacement_names_a_module_that_a_standard_one_uses() {
+    let start = "VARIABLE x\nFew == {888}\nMine(s) == 77";
+    for (extended, module, replaced, expected) in [
+        ("Integers", "Naturals", "Nat <- [Naturals] Few", 0),
+        ("Reals", "Naturals", "Nat <- [Naturals] Few", 0),
+        (
+            "Bags, Integers",
+            "Sequences",
+            "Len <- [Sequences] Mine",
+            151,
+        ),
+        ("TLC, Integers", "Sequences", "Len <- [Sequences] Mine", 0),
+        (
+            "FiniteSets, Integers",
+            "Sequences",
+            "Len <- [Sequences] Mine",
+            0,
+        ),
+    ] {
+        let seen = match module {
+            "Naturals" => "5 \\notin Nat",
+            _ => "5 \\in Nat",
+        };
+        let definitions = format!("EXTENDS {extended}\n{start}\nInv == {seen}");
+        let cfg = format!("INVARIANT Inv\nCONSTANT {replaced}");
+        let name = format!("used_by_{}", extended.replace(", ", "_"));
+        assert_exit(&name, &[], &definitions, &cfg, expected);
+    }
+}
+
 /// `I!Op` is an operator of the standard module that `I` is an instance of, or that its module
 /// imports (#822, #318, #683).
 #[test]
@@ -599,5 +1085,173 @@ fn a_scenario_uses_the_own_definition() {
     let _ = std::fs::remove_dir_all(&dir);
     for ((step, expected), (holds, output)) in steps.into_iter().zip(results) {
         assert_eq!(holds, expected, "{step}: {output}");
+    }
+}
+
+/// A variable or constant that a nested module and the one around it have from the same module
+/// is replaced by the `WITH` of an instance also in the definitions around that the nested
+/// module uses, when these keep a name of their own.
+#[test]
+fn a_with_replaces_a_shared_name_in_a_definition_around() {
+    let modules = [("Own", "Len(s) == 1"), ("Shared", "CONSTANT c")];
+    let instance = "I == INSTANCE Inside WITH c <- 50";
+    for (name, around, shown, instance, expected) in [
+        ("value", "Bar == <<c, LEN>>", "Bar", instance, "<<50, 3>>"),
+        (
+            "selected",
+            "Bar == <<<<c, LEN>>, 1>>",
+            "<<Bar!1, Bar!1!1>>",
+            instance,
+            "<<<<50, 3>>, 50>>",
+        ),
+        (
+            "operator",
+            "Bar(p) == <<c, p, LEN>>",
+            "Bar(c)",
+            instance,
+            "<<50, 50, 3>>",
+        ),
+        (
+            "through_others",
+            "G(p) == c + p\nH(p) == G(p) + G(c) + LEN\nBar == H(1)",
+            "Bar",
+            instance,
+            "154",
+        ),
+        (
+            "bound_name",
+            "Bar(p) == {<<c, p, q, LEN>> : q \\in {c}}",
+            "Bar(c)",
+            "P(q) == INSTANCE Inside WITH c <- q + 1\nI == INSTANCE Inside",
+            "{<<7, 7, 7, 3>>} /\\ P(49)!Shown = {<<50, 50, 50, 3>>}",
+        ),
+        (
+            "unused_recursive",
+            "RECURSIVE Rec(_)\nRec(n) == IF n = 0 THEN c + LEN ELSE Rec(n - 1)\nBar == <<c, LEN>>",
+            "Bar",
+            instance,
+            "<<50, 3>>",
+        ),
+    ] {
+        let around = around.replace("LEN", "Len(<<1, 1, 1>>)");
+        let definitions = format!(
+            "EXTENDS Integers, Sequences, Shared\nVARIABLE x\n{around}\n\
+             ---- MODULE Inside ----\nEXTENDS Shared, Own\nShown == {shown}\n====\n{instance}\n\
+             Inv == I!Shown = {expected}"
+        );
+        let name = format!("shared_{name}");
+        let cfg = "INVARIANT Inv\nCONSTANT c = 7";
+        assert_exit(&name, &modules, &definitions, cfg, 0);
+    }
+}
+
+/// A `WITH` for a constant of the nested module leaves a definition around alone that uses
+/// another definition of that name.
+#[test]
+fn a_with_leaves_another_definition_of_the_name_around() {
+    let modules = [("Value", "c == 1"), ("Constant", "CONSTANT c")];
+    let definitions = "EXTENDS Integers, Value\nVARIABLE x\nBar == c\nMore(p) == Bar + c + p\n\
+         ---- MODULE Inside ----\nEXTENDS Constant\nShown == <<c, Bar, More(c)>>\n====\n\
+         I == INSTANCE Inside WITH c <- 9\nInv == I!Shown = <<9, 1, 11>>";
+    assert_exit("other_constant", &modules, definitions, "INVARIANT Inv", 0);
+}
+
+/// The `WITH` of an instance reaches such a definition whatever it is made of and however the
+/// nested module is reached, as in TLC.
+#[test]
+fn a_with_reaches_a_definition_around_every_way() {
+    let inside = "---- MODULE Inside ----\nEXTENDS Shared, Own\nShown == Bar\n====";
+    let pair = "Bar == <<y, Len(<<1, 1, 1>>)>>";
+    let within = format!("EXTENDS Integers, Sequences, Shared\n{pair}\n{inside}");
+    let modules = [
+        ("Own", "Len(s) == 1"),
+        ("Shared", "VARIABLE y\nQ == y"),
+        ("M", within.as_str()),
+    ];
+    let direct = "I == INSTANCE Inside WITH y <- x + 50";
+    let around = |bar: &str| format!("{bar}\n{inside}\n{direct}");
+    let between = |middle: &str| format!("{pair}\n{middle}\nI == INSTANCE Mid WITH y <- x + 50");
+    let sibling = format!(
+        "{inside}\n---- MODULE Mid ----\nEXTENDS Shared\nJ == INSTANCE Inside\nShown == J!Shown\n===="
+    );
+    let deeper = "---- MODULE Mid ----\nEXTENDS Shared\n---- MODULE Deep ----\nEXTENDS Own\n\
+                  Part == Bar\n====\nJ == INSTANCE Deep\nShown == J!Part\n====";
+    let both = "---- MODULE Mid ----\nEXTENDS Shared, Own\n---- MODULE Deep ----\nEXTENDS Shared\n\
+                Part == Bar\n====\nJ == INSTANCE Deep WITH y <- y\nShown == J!Part\n====";
+    let renamed = "I == INSTANCE Inside WITH y <- x";
+    for (name, extends, body, expected) in [
+        (
+            "enabled",
+            "Shared",
+            around("Bar == ENABLED (y' = y + Len(<<1, 1, 1>>) /\\ x' = x)")
+                .replace(direct, renamed),
+            "TRUE",
+        ),
+        (
+            "enabled_value",
+            "Shared",
+            around("Bar == ENABLED (y' = y + Len(<<1, 1, 1>>) /\\ x' = x)"),
+            "TRUE",
+        ),
+        (
+            "shared_definition",
+            "Shared",
+            around("Bar == <<Q, y, Len(<<1, 1, 1>>)>>"),
+            "<<x + 50, x + 50, 3>>",
+        ),
+        ("sibling", "Shared", between(&sibling), "<<x + 50, 3>>"),
+        ("deeper", "Shared", between(deeper), "<<x + 50, 3>>"),
+        ("both", "Shared", between(both), "<<x + 50, 3>>"),
+        ("extended", "M", direct.to_owned(), "<<x + 50, 3>>"),
+    ] {
+        let root = format!(
+            "EXTENDS Integers, Sequences, {extends}\nVARIABLE x\n{body}\nInit == x = 0 /\\ y = 3\n\
+             Next == x < 2 /\\ x' = x + 1 /\\ y' = y + x\nSpec == Init /\\ [][Next]_<<x, y>>\n\
+             Inv == I!Shown = {expected}"
+        );
+        let name = format!("every_way_{name}");
+        assert_module(&name, &modules, &root, "INVARIANT Inv", 0);
+    }
+}
+
+/// A module nested in one that the root extends has the names of the module around it as that one
+/// means them, whatever the root or a module between the two calls by the same name.
+#[test]
+fn a_nested_module_keeps_the_meaning_around_when_the_root_differs() {
+    let around = |import: &str, bar: &str, own: &str| {
+        format!(
+            "EXTENDS Integers\nLOCAL INSTANCE {import}\nBar == {bar}\n\
+             ---- MODULE Inside ----\nEXTENDS {own}\nShown == Bar\n===="
+        )
+    };
+    let one = around("One", "Foo", "One");
+    let two = around("Two", "Foo", "One");
+    let counting = around("FiniteSets", "Cardinality({1, 2})", "Counting");
+    let direct = "I == INSTANCE Inside";
+    let between = "---- MODULE Oth ----\nLOCAL INSTANCE Inside\nBoth == <<Shown, Bar>>\n====\n\
+                   I == INSTANCE Oth";
+    let deeper = "Bar == Foo\n---- MODULE Inside ----\nEXTENDS One\nShown == Bar\n====\n\
+                  ---- MODULE Oth ----\n---- MODULE Deep ----\nEXTENDS One\n\
+                  J == INSTANCE Inside\nPart == J!Shown\n====\nK == INSTANCE Deep\n\
+                  Shown == K!Part\n====\nI == INSTANCE Oth";
+    let own_name = format!("Foo == 5\n{direct}");
+    let own_standard = format!("Cardinality(s) == 55\n{direct}");
+    for (name, module, extends, body, expected) in [
+        ("own", &one, "M", own_name.as_str(), "I!Shown = 1"),
+        ("standard", &counting, "M", &own_standard, "I!Shown = 2"),
+        ("extended", &two, "One, M", direct, "I!Shown = 2"),
+        ("between", &two, "M", between, "I!Both = <<2, 2>>"),
+        ("deeper", &two, "Two", deeper, "I!Shown = 2"),
+    ] {
+        let modules = [
+            ("One", "Foo == 1"),
+            ("Two", "Foo == 2"),
+            ("Counting", "Cardinality(s) == 9"),
+            ("M", module.as_str()),
+        ];
+        let definitions =
+            format!("EXTENDS Integers, {extends}\nVARIABLE x\n{body}\nInv == {expected}");
+        let name = format!("meaning_around_{name}");
+        assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
     }
 }

@@ -18,6 +18,17 @@ pub fn is_stdlib_module(name: &str) -> bool {
     )
 }
 
+/// The standard modules that the standard module `name` extends or instances, which
+/// are modules of a spec that uses `name`.
+pub(crate) fn modules_used_by(name: &str) -> &'static [&'static str] {
+    match name {
+        "Integers" | "Sequences" | "Bags" => &["Naturals"],
+        "FiniteSets" => &["Naturals", "Sequences"],
+        "TLC" => &["Naturals", "Sequences", "FiniteSets"],
+        _ => &[],
+    }
+}
+
 /// The standard module that defines the operator `name` a cfg may replace, `None`
 /// for a name none of them defines.
 pub(crate) fn defining_module(name: &str) -> Option<&'static str> {

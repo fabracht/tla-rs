@@ -25,6 +25,14 @@ pub(super) struct Enclosing {
     /// The variables and constants they declare before it, and those they see
     /// themselves.
     pub(super) declared: BTreeSet<Arc<str>>,
+    /// The first token of the module nested in them: what they define is written before it.
+    pub(super) until: usize,
+    /// The names that the nested module has from a module that it extends and that mean something
+    /// else around it.
+    pub(super) clashing: BTreeSet<Arc<str>>,
+    /// The parser of the module around it, if the nested module or one around it has such names:
+    /// the text of a definition around it is read there.
+    pub(super) parser: Option<std::rc::Rc<Parser>>,
 }
 
 /// The new value of an `EXCEPT` update that is being parsed.
@@ -148,6 +156,8 @@ pub struct Parser {
     /// declares or imports. A use of such a symbol resolves to that operator instead of
     /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
+    /// The extended names of each nested module, by its path.
+    pub(super) extended_names: BTreeMap<Arc<str>, super::standard_names::ExtendedNames>,
     /// The names of standard operators that a module of the text gives another meaning.
     pub(super) own_standard_names: BTreeSet<Arc<str>>,
     /// The names of standard operators that the text applies through an instance.
@@ -276,6 +286,7 @@ impl Parser {
             &mut self.tokens,
             &self.nested_module_bounds,
             &self.user_infix_ops,
+            &self.extended_names,
         );
     }
 
@@ -300,6 +311,7 @@ impl Parser {
         Ok(Self {
             selected_operators,
             own_standard_names: BTreeSet::new(),
+            extended_names: BTreeMap::new(),
             has_side_effect,
             chooses_at_random,
             random_constants: BTreeSet::new(),

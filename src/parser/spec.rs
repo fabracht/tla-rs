@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, infix_key, infix_symbol,
-    name_shown,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, around_key, infix_key,
+    infix_symbol, name_shown,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -166,6 +166,7 @@ impl Parser {
         let mut tokens = self.tokens[..end].to_vec();
         let end_span = tokens.last().map_or(Span::empty(), |token| token.span);
         tokens.push(Spanned::new(Token::Eof, end_span));
+        let extended = self.extended_names.get(&path).cloned().unwrap_or_default();
         let enclosing = Enclosing {
             modules: self
                 .enclosing
@@ -175,10 +176,9 @@ impl Parser {
                 .cloned()
                 .collect(),
             extends: self
-                .enclosing
                 .extends
                 .iter()
-                .chain(&self.extends)
+                .chain(&self.enclosing.extends)
                 .cloned()
                 .collect(),
             instances: self
@@ -192,6 +192,7 @@ impl Parser {
                 .definitions
                 .keys()
                 .chain(self.fn_definitions.keys())
+                .chain(&self.enclosing.definitions)
                 .cloned()
                 .collect(),
             theorem_names: self.theorem_names.clone(),
@@ -201,8 +202,12 @@ impl Parser {
                 .chain(&self.constants)
                 .cloned()
                 .collect(),
+            until: self.pos,
+            clashing: extended.keys().cloned().collect(),
+            parser: (self.enclosing.parser.is_some() || !extended.is_empty())
+                .then(|| std::rc::Rc::new(self.clone())),
         };
-        Parser {
+        let mut nested = Parser {
             tokens,
             module_name: Some(path),
             nested_module_bounds: self.nested_module_bounds[bounds].to_vec(),
@@ -219,6 +224,110 @@ impl Parser {
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
             ..self.clone()
+        };
+        nested.keep_meanings_around();
+        for (name, is_standard) in extended {
+            nested.forget_from_around(&name, is_standard);
+        }
+        nested
+    }
+
+    /// Gives what the modules around this nested one define names of their own
+    /// ([`crate::ast::around_key`]) for those that mean something else in it.
+    fn keep_meanings_around(&mut self) {
+        if self.enclosing.clashing.is_empty() {
+            return;
+        }
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys = (self.enclosing.clashing.iter()).map(|name| around_key(name, &module));
+        self.enclosing.definitions.extend(keys);
+        let definitions = std::mem::take(&mut self.definitions);
+        for (name, body) in definitions {
+            let body = self.with_meanings_around(body);
+            self.definitions.insert(name, body);
+        }
+        let operators = std::mem::take(&mut self.fn_definitions);
+        for (name, (params, body)) in operators {
+            let definition = self.operator_with_meanings_around(params, body);
+            self.fn_definitions.insert(name, definition);
+        }
+    }
+
+    /// [`Parser::with_meanings_around`] for a `body` with `params`.
+    pub(super) fn operator_with_meanings_around(
+        &mut self,
+        params: Vec<Arc<str>>,
+        body: Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
+        match self.with_meanings_around(Expr::Lambda(params, Box::new(body))) {
+            Expr::Lambda(params, body) => (params, *body),
+            body => (Vec::new(), body),
+        }
+    }
+
+    /// `body`, which is written in a module around this nested one, with the names of
+    /// [`Parser::keep_meanings_around`], also for what an instance of such a name has.
+    fn with_meanings_around(&mut self, body: Expr) -> Expr {
+        let clashing = &self.enclosing.clashing;
+        let used = std::cell::RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(&body, &|part| {
+            let instance = match part {
+                Expr::QualifiedCall(instance, ..) => crate::eval::names_of(instance),
+                _ => &[],
+            };
+            let names = crate::eval::names_of(part).iter().chain(instance);
+            let is_clashing = |name: &&Arc<str>| {
+                let first = name.split('!').next().unwrap_or(name);
+                clashing.contains(*name) || clashing.contains(first)
+            };
+            used.borrow_mut().extend(names.filter(is_clashing).cloned());
+            false
+        });
+        let used = used.into_inner();
+        if used.is_empty() {
+            return body;
+        }
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys: Vec<(Arc<str>, Arc<str>)> = used
+            .into_iter()
+            .map(|name| (around_key(&name, &module), name))
+            .collect();
+        let names = keys.iter().map(|(key, _)| key.clone());
+        self.enclosing.definitions.extend(names);
+        let renamings: Vec<(Arc<str>, Expr)> = keys
+            .into_iter()
+            .map(|(key, name)| (name, Expr::Var(key)))
+            .collect();
+        crate::substitution::substitute_expr(&body, &renamings)
+    }
+
+    /// Leaves out what the modules around this nested one define or declare as `name`, which it
+    /// has from a module that it extends.
+    fn forget_from_around(&mut self, name: &Arc<str>, is_standard: bool) {
+        self.definitions.remove(name);
+        self.fn_definitions.remove(name);
+        self.operator_arities.remove(name);
+        self.written_conjuncts.remove(name);
+        self.definition_bodies.remove(name);
+        self.constant_operators.remove(name);
+        self.recursive_names.remove(name);
+        self.function_names.remove(name);
+        self.constant_definitions.remove(name);
+        self.undecided_definitions.remove(name);
+        self.named_definitions.remove(name);
+        self.theorem_names.remove(name);
+        self.variables.retain(|other| other != name);
+        self.constants.retain(|other| other != name);
+        self.enclosing.definitions.remove(name);
+        self.enclosing.theorem_names.remove(name);
+        self.enclosing.declared.remove(name);
+        self.enclosing
+            .instances
+            .retain(|instance| instance.alias.as_ref() != Some(name));
+        if is_standard {
+            self.user_infix_ops.remove(name);
+        } else if crate::ast::infix_symbol(name).is_some() || super::builtin_arity(name).is_some() {
+            self.user_infix_ops.insert(name.clone());
         }
     }
 
@@ -700,31 +809,35 @@ impl Parser {
     fn define_requested_selections(&mut self) {
         let requested: Vec<Selection> = self.requested_selections.iter().cloned().collect();
         for selection in requested {
-            let name = selection.name();
-            if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
-                continue;
+            self.define_selection(&selection);
+        }
+    }
+
+    fn define_selection(&mut self, selection: &Selection) {
+        let name = selection.name();
+        if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
+            return;
+        }
+        let Some(defined) = self.selection_definition(selection) else {
+            return;
+        };
+        let (params, body) = match defined {
+            Ok(defined) => defined,
+            Err(error) => {
+                let span = self
+                    .definition_bodies
+                    .get(&selection.base)
+                    .and_then(|body| self.tokens.get(body.start))
+                    .map_or(Span::empty(), |token| token.span);
+                let label = format!("subexpression '{name}'");
+                let body = self.unparsed(&name, &label, span, error);
+                (Vec::new(), body)
             }
-            let Some(defined) = self.selection_definition(&selection) else {
-                continue;
-            };
-            let (params, body) = match defined {
-                Ok(defined) => defined,
-                Err(error) => {
-                    let span = self
-                        .definition_bodies
-                        .get(&selection.base)
-                        .and_then(|body| self.tokens.get(body.start))
-                        .map_or(Span::empty(), |token| token.span);
-                    let label = format!("subexpression '{name}'");
-                    let body = self.unparsed(&name, &label, span, error);
-                    (Vec::new(), body)
-                }
-            };
-            if params.is_empty() {
-                self.definitions.insert(name, body);
-            } else {
-                self.fn_definitions.insert(name, (params, body));
-            }
+        };
+        if params.is_empty() {
+            self.definitions.insert(name, body);
+        } else {
+            self.fn_definitions.insert(name, (params, body));
         }
     }
 
