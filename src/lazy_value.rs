@@ -36,12 +36,14 @@ pub struct LevelRead {
 
 /// The state that `Trace` ends with where an expression is evaluated, apart from the values that
 /// the state has: the stored state the search is at, whether the state is a successor of that
-/// one, and the states left on the way to a next state.
+/// one, and the states left on the way to a next state. `at_step_start` ends it with the first
+/// of those left, as for a constant, which has the same value on both sides of a step.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TracePosition {
     pub current: Option<usize>,
     pub at_successor: bool,
     pub left_for_next_state: Vec<Vec<Value>>,
+    pub at_step_start: bool,
 }
 
 /// An expression with one name left open, and the values and definitions the rest

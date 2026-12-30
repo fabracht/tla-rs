@@ -166,9 +166,8 @@ fn capture(param: &Arc<str>, body: &Expr, env: &Env, defs: &Definitions) -> Clos
         None => (env.clone(), defs.clone()),
     };
     let level = super::search_reads::reads_level(body, &defs).then(super::global_state::level_read);
-    let trace = super::search_reads::reads_trace(body, &defs)
-        .then(super::global_state::trace_position)
-        .flatten();
+    let trace = super::global_state::trace_position()
+        .filter(|_| super::search_reads::reads_trace(body, &defs));
     Closure {
         param: param.clone(),
         body: Arc::new(body.clone()),

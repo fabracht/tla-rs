@@ -677,15 +677,17 @@ pub(super) fn is_in_next_state() -> bool {
     LEVELS_AHEAD.get() > 0
 }
 
-/// `evaluate` for the value of a constant that the cfg replaces. It has the level of the state
-/// that a step starts in on both sides of the step, since a constant is the same in all states.
+/// `evaluate` for the value of a constant that the cfg replaces. It has the level and the `Trace`
+/// of the state that a step starts in on both sides of the step, since a constant is the same in all states.
 pub(super) fn at_level_of_constants<T>(evaluate: impl FnOnce() -> T) -> T {
     let ahead = LEVELS_AHEAD.replace(0);
     if ahead == 0 {
         return evaluate();
     }
     let level = CHECKER_STATS.with(|stats| stats.borrow().level);
+    let outside = end_trace_at_step_start(true);
     let result = at_level(level - ahead, evaluate);
+    end_trace_at_step_start(outside);
     LEVELS_AHEAD.set(ahead);
     result
 }
@@ -1170,20 +1172,40 @@ pub(crate) fn after_step_from<T>(env: &Env, evaluate: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Where `Trace` ends here, if it is tracked.
+/// Where `Trace` ends here, if it is tracked. A state counts as a successor of the one that it
+/// was reached from, so that a trace has one position.
 pub(super) fn trace_position() -> Option<TracePosition> {
-    TRACE_PATH.with(|cell| Some(cell.borrow().as_ref()?.position.clone()))
+    TRACE_PATH.with(|cell| {
+        let trace = cell.borrow();
+        let trace = trace.as_ref()?;
+        Some(TracePosition {
+            current: trace.last_before_current(),
+            at_successor: true,
+            ..trace.position.clone()
+        })
+    })
 }
 
 /// `evaluate` with `Trace` ending where it did at `position`.
 pub(super) fn at_trace_position<T>(position: &TracePosition, evaluate: impl FnOnce() -> T) -> T {
-    let outside = trace_position();
-    update_trace_path(|trace| trace.position = position.clone());
+    let mut outside = None;
+    update_trace_path(|trace| {
+        outside = Some(std::mem::replace(&mut trace.position, position.clone()));
+    });
     let result = evaluate();
     if let Some(outside) = outside {
         update_trace_path(|trace| trace.position = outside);
     }
     result
+}
+
+/// Ends `Trace` with the state that the step starts in, or no longer, and gives what it was.
+fn end_trace_at_step_start(at_step_start: bool) -> bool {
+    let mut outside = false;
+    update_trace_path(|trace| {
+        outside = std::mem::replace(&mut trace.position.at_step_start, at_step_start);
+    });
+    outside
 }
 
 fn state_record(vars: &[Arc<str>], values: &[Value]) -> Value {
@@ -1224,8 +1246,12 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .iter()
             .filter_map(|var| env.get(var).cloned())
             .collect();
-        let records = trace
-            .path_to(trace.last_before_current())
+        let path = trace.path_to(trace.last_before_current());
+        let shown = match trace.position.at_step_start {
+            true => path.len() + 1,
+            false => usize::MAX,
+        };
+        let records = path
             .into_iter()
             .map(|state| state_record(&trace.vars, &state.values))
             .chain(
@@ -1236,6 +1262,7 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
                     .map(|values| state_record(&trace.vars, values)),
             )
             .chain(std::iter::once(state_record(&trace.vars, &current)))
+            .take(shown)
             .collect();
         Ok(Value::tuple(records))
     })

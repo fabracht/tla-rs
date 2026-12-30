@@ -348,6 +348,43 @@ fn a_step_adds_a_state_to_the_trace_in_a_subscript() {
     }
 }
 
+/// A constant that the cfg replaces by the `Trace` is the same on both sides of a step.
+#[test]
+fn a_constant_replaced_by_the_trace_is_the_same_in_a_subscript() {
+    for (name, property, expected) in [
+        ("alone", "[][FALSE]_c", HOLDS),
+        ("primed", "[][c' = c]_x", HOLDS),
+        ("differs", "[][FALSE]_(Len(Trace) - c)", PROPERTY_VIOLATED),
+        ("whole", "[][Len(Trace) = c]_x", HOLDS),
+    ] {
+        let body = format!(
+            "LOCAL INSTANCE TLCExt\nCONSTANT c\n\
+             D == IF TLCGetOrDefault(9, FALSE) THEN Len(Trace) ELSE 0\n\
+             Init == x = 1 /\\ TLCSet(9, TRUE)\nNext == x' = IF x < 3 THEN x + 1 ELSE x\n\
+             Inv == TRUE\nP == {property}"
+        );
+        for engine in ENGINES {
+            let name = format!("trace_constant_{name}");
+            let cfg = "CONSTANT c <- D\nPROPERTY P";
+            let (code, text) = run_with(cfg, &name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// Two functions over an infinite set that are made at the same state are equal, whether the
+/// search reached the state or has it stored.
+#[test]
+fn functions_that_read_the_same_trace_are_equal() {
+    let body = "LOCAL INSTANCE TLCExt\nF == [n \\in Nat |-> n + Len(Trace)]\nInit == x = 1\n\
+                Next == Assert(TLCGet(x) = F, x) /\\ x' = IF x < 3 THEN x + 1 ELSE x\n\
+                Inv == TLCSet(x, F)";
+    for engine in ENGINES {
+        let (code, text) = run("same_trace", engine, body, &[]);
+        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+    }
+}
+
 /// `--check-refinement` reads a `Trace` that the `WITH` gives a variable at the state after the
 /// step too.
 #[test]
