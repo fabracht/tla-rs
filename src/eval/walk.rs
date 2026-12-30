@@ -532,6 +532,12 @@ fn walk_inner(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
+    if let Expr::Let(name, binding, argument) = node
+        && let Some(place) = super::once::place_of(name, binding)
+        && !super::once::is_known(place, env)
+    {
+        return walk(argument, cont, env, ctx, run);
+    }
     if let Expr::Eq(left, right) = node
         && let Some((name, _)) = first_assignment(left, env, ctx)
     {
@@ -548,10 +554,14 @@ fn walk_inner(
             Some(part) => part.primes(|| contains_prime_ref(node, ctx.defs)),
             None => contains_prime_ref(node, ctx.defs),
         };
+    let holds_argument = ctx.phase == Phase::Next
+        && super::once::any_place()
+        && has_argument_as_step(node, ctx.defs);
     let walks_primeless = primeless
-        && ctx.side_effects.get()
-        && branches_as_action(node, ctx.defs, &mut Vec::new())
-        && branch_runs_side_effect(node, cont, ctx);
+        && (holds_argument
+            || (ctx.side_effects.get()
+                && branches_as_action(node, ctx.defs, &mut Vec::new())
+                && branch_runs_side_effect(node, cont, ctx)));
     if primeless
         && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
@@ -563,6 +573,7 @@ fn walk_inner(
         };
     }
     if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
+        && !holds_argument
         && every_variable_assigned(env, ctx)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
@@ -750,11 +761,8 @@ fn walk_inner(
         }
 
         Expr::Let(name, binding, body) => {
-            if let Some(place) = super::once::place_of(name, binding) {
-                return match super::once::is_known(place, env) {
-                    true => walk_bool(node, cont, env, ctx, run),
-                    false => walk(body, cont, env, ctx, run),
-                };
+            if super::once::place_of(name, binding).is_some() {
+                return walk_bool(node, cont, env, ctx, run);
             }
             if let Some((params, op_body)) = let_definition(binding) {
                 let scope = || {
@@ -1170,46 +1178,73 @@ fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> b
     runs
 }
 
-/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position:
-/// through conjunctions, `\A`, the branches of `IF`/`CASE`, the conclusion of
-/// `=>`, `LET`, labels, operator calls and instance operators (assumed to).
+/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position
+/// ([`reaches_as_action`]) or an instance operator (assumed to).
 fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+    let branches = |part: &Expr| {
+        matches!(
+            part,
+            Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..)
+        )
+    };
+    reaches_as_action(node, &branches, defs, seen)
+}
+
+/// Whether walking `node` reaches an argument that is evaluated once, whose value TLC does not
+/// keep there.
+fn has_argument_as_step(node: &Expr, defs: &Definitions) -> bool {
+    let is_argument = |part: &Expr| {
+        matches!(part, Expr::Let(name, binding, _)
+            if super::once::place_of(name, binding).is_some())
+    };
+    reaches_as_action(node, &is_argument, defs, &mut Vec::new())
+}
+
+/// Whether `is_found` holds for a part of `node` in action position: reached through
+/// conjunctions, disjunctions, quantifiers, the branches of `IF`/`CASE`, the conclusion of
+/// `=>`, `LET`, labels and operator calls.
+fn reaches_as_action(
+    node: &Expr,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    seen: &mut Vec<Arc<str>>,
+) -> bool {
+    if is_found(node) {
+        return true;
+    }
+    let mut reaches = |part: &Expr| reaches_as_action(part, is_found, defs, seen);
     match node {
-        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..) => true,
-        Expr::And(l, r) | Expr::Let(_, l, r) => {
-            branches_as_action(l, defs, seen) || branches_as_action(r, defs, seen)
+        Expr::And(l, r) | Expr::Or(l, r) | Expr::Let(_, l, r) | Expr::If(_, l, r) => {
+            reaches(l) || reaches(r)
         }
-        Expr::If(_, then_branch, else_branch) => {
-            branches_as_action(then_branch, defs, seen)
-                || branches_as_action(else_branch, defs, seen)
-        }
-        Expr::Case(branches) => branches
-            .iter()
-            .any(|(_, body)| branches_as_action(body, defs, seen)),
+        Expr::Case(branches) => branches.iter().any(|(_, body)| reaches(body)),
         Expr::Forall(_, _, body)
+        | Expr::Exists(_, _, body)
         | Expr::Implies(_, body)
         | Expr::LabeledAction(_, body)
         | Expr::ReplacedConstant(_, body)
-        | Expr::DiamondAction(body, _) => branches_as_action(body, defs, seen),
-        Expr::Var(name) => definition_branches(name, defs, seen),
+        | Expr::DiamondAction(body, _) => reaches(body),
+        Expr::Var(name) => definition_reaches(name, is_found, defs, seen),
         Expr::FnCall(name, args) => {
-            args.iter().any(|arg| branches_as_action(arg, defs, seen))
-                || definition_branches(name, defs, seen)
+            args.iter().any(&mut reaches) || definition_reaches(name, is_found, defs, seen)
         }
         Expr::CustomOp(name, left, right) => {
-            branches_as_action(left, defs, seen)
-                || branches_as_action(right, defs, seen)
-                || definition_branches(name, defs, seen)
+            reaches(left) || reaches(right) || definition_reaches(name, is_found, defs, seen)
         }
         _ => false,
     }
 }
 
-fn definition_branches(name: &Arc<str>, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+fn definition_reaches(
+    name: &Arc<str>,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    seen: &mut Vec<Arc<str>>,
+) -> bool {
     match defs.get(name) {
         Some((_, body)) if !seen.contains(name) => {
             seen.push(name.clone());
-            branches_as_action(body, defs, seen)
+            reaches_as_action(body, is_found, defs, seen)
         }
         _ => false,
     }

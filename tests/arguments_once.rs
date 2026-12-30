@@ -242,6 +242,33 @@ fn an_argument_that_is_a_step_takes_all_its_branches() {
     }
 }
 
+/// Where an argument is a step of the action, its value is not kept, so it runs its side effect
+/// again at the next use, as in TLC.
+#[test]
+fn an_argument_that_is_a_step_is_not_kept() {
+    for (name, uses, largest) in [
+        ("twice", "p /\\ p", 2),
+        ("disjuncts", "(p \\/ p)", 2),
+        ("conclusion", "(TRUE => p) /\\ p", 2),
+        ("every", "(\\A j \\in 1..3 : p)", 3),
+        ("before_a_value", "p /\\ p = TRUE /\\ p = TRUE", 2),
+        ("values", "p = TRUE /\\ p = TRUE", 1),
+    ] {
+        let body = format!(
+            "VARIABLE x\nOp(p) == {uses} /\\ x' = TLCGet(1)\nInit == x = 0 /\\ TLCSet(1, 0)\n\
+             Next == x = 0 /\\ Op(TLCSet(1, TLCGet(1) + 1))\n\
+             Within == x <= {largest}\nBelow == x < {largest}"
+        );
+        for engine in ENGINES {
+            let name = format!("step_{name}");
+            let (code, text) = run(&name, engine, &body, "INVARIANT Within");
+            assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+            let (code, text) = run(&name, engine, &body, "INVARIANT Below");
+            assert_eq!(code, Some(INVARIANT_VIOLATED), "{name} {engine}: {text}");
+        }
+    }
+}
+
 /// `x + 1 = x'` and `UNCHANGED Op(y)` say what `x'` and `y'` are, so they assign them. TLC
 /// takes neither as an assignment and stops (#608, #556).
 #[test]
@@ -294,6 +321,21 @@ fn an_argument_is_not_evaluated_whole_where_a_part_is_used() {
             "chosen",
             "Go(S) == 7 \\in S /\\ x = 1",
             format!("IF {bound} = 1 THEN 1..(1000000000 + {bound}) ELSE {{}}"),
+        ),
+        (
+            "records",
+            "Go(S) == [a |-> 7, b |-> 7] \\in S /\\ x = 1",
+            format!("[a : 1..(1000000000 + {bound}), b : 1..6000]"),
+        ),
+        (
+            "records_of_a_definition",
+            "Set(k) == [a : 1..(5999 + k), b : 1..6000]\nGo(S) == [a |-> 7, b |-> 7] \\in S /\\ x = 1",
+            format!("Set({bound})"),
+        ),
+        (
+            "product",
+            "Go(S) == <<7, 7>> \\in S /\\ x = 1",
+            format!("(1..(5999 + {bound})) \\X (1..6000)"),
         ),
     ] {
         let body = format!("VARIABLE x\n{go}\nInit == Go({argument})\nNext == UNCHANGED x");

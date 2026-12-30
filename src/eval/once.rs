@@ -1,7 +1,8 @@
 //! Arguments of a call that are evaluated once, at their first use, as in TLC: the walker writes
 //! an argument out for its parameter, so one that makes a random choice or runs a side effect
 //! would do so at each use. An argument that is a step of the action, such as `p` in
-//! `Op(p) == p /\ x' = 1`, is walked as the action it is, unless an earlier use gave its value.
+//! `Op(p) == p /\ x' = 1`, is walked as the action it is, unless an earlier use gave its value,
+//! and its value there is not kept.
 
 use super::ast_utils::{is_operator_reference, reaches_primed};
 use super::search_reads::varies_within_step;
@@ -95,8 +96,9 @@ pub(super) fn evaluated_once<'a>(
 }
 
 /// `arg` with a place for its value, or for the values of its parts where the whole is not
-/// evaluated at its first use, as in TLC: an interval has places for its bounds, and a function
-/// is applied to the points that are used, each evaluated at each use.
+/// evaluated at its first use, as in TLC: an interval has places for its bounds and a set of
+/// records for its fields, and a function is applied to the points that are used, each evaluated
+/// at each use. An argument that this call was given with a place keeps it.
 fn once_in_parts(arg: &Expr, defs: &Definitions) -> Expr {
     let pair = |build: fn(Box<Expr>, Box<Expr>) -> Expr, l: &Expr, r: &Expr| {
         build(
@@ -105,12 +107,19 @@ fn once_in_parts(arg: &Expr, defs: &Definitions) -> Expr {
         )
     };
     match arg {
+        Expr::Let(name, binding, _) if place_of(name, binding).is_some() => arg.clone(),
         _ if !may_vary(arg, defs) => arg.clone(),
         _ if !is_used_in_parts(arg) => in_new_place(arg),
         Expr::SetRange(l, r) => pair(Expr::SetRange, l, r),
         Expr::Union(l, r) => pair(Expr::Union, l, r),
         Expr::Intersect(l, r) => pair(Expr::Intersect, l, r),
         Expr::SetMinus(l, r) => pair(Expr::SetMinus, l, r),
+        Expr::SeqSet(set) => Expr::SeqSet(Box::new(once_in_parts(set, defs))),
+        Expr::RecordSet(fields) => {
+            let fields = fields.iter();
+            let fields = fields.map(|(name, set)| (name.clone(), once_in_parts(set, defs)));
+            Expr::RecordSet(fields.collect())
+        }
         Expr::If(condition, then_branch, else_branch) => Expr::If(
             Box::new(once_in_parts(condition, defs)),
             Box::new(once_in_parts(then_branch, defs)),
@@ -120,10 +129,11 @@ fn once_in_parts(arg: &Expr, defs: &Definitions) -> Expr {
     }
 }
 
-/// Whether the value of `arg` can be an interval or a function as written.
+/// Whether the value of `arg` can be an interval, a set of records or a function as written.
 fn is_used_in_parts(arg: &Expr) -> bool {
     crate::lazy_value::one_level(|| match arg {
-        Expr::SetRange(..) | Expr::FnDef(..) => true,
+        Expr::SetRange(..) | Expr::FnDef(..) | Expr::RecordSet(..) => true,
+        Expr::SeqSet(set) => is_used_in_parts(set),
         Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) | Expr::If(_, l, r) => {
             is_used_in_parts(l) || is_used_in_parts(r)
         }
@@ -148,6 +158,11 @@ pub(super) fn place_of(name: &Arc<str>, binding: &Expr) -> Option<usize> {
         Expr::Lit(Value::Int(place)) if name.as_ref() == ONCE => usize::try_from(*place).ok(),
         _ => None,
     }
+}
+
+/// Whether an argument that is evaluated once has a place now.
+pub(super) fn any_place() -> bool {
+    VALUES.with(|values| !values.borrow().is_empty())
 }
 
 /// Whether an earlier use of the argument gave the value in `place`, which counts in `env`.
@@ -183,4 +198,30 @@ pub(super) fn value_in<E>(
         }
     });
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recursive operator hands its argument on at each level, so it would grow with the depth.
+    #[test]
+    fn an_argument_with_a_place_is_handed_on_as_it_is() {
+        let param: Arc<str> = "p".into();
+        let given = [Expr::RandomElement(Box::new(Expr::Lit(Value::set(
+            [Value::Int(1)].into(),
+        ))))];
+        let defs = Definitions::new();
+        let body = Expr::Var(param.clone());
+        let hand_on = |args: &[Expr]| {
+            let params = std::slice::from_ref(&param);
+            let args = Cow::Borrowed(args);
+            let (args, places) = evaluated_once(params, &body, args, &Env::new(), (&defs, &defs));
+            (args.into_owned(), places)
+        };
+        let (first, _outer) = hand_on(&given);
+        let (second, _inner) = hand_on(&first);
+        assert_ne!(first.as_slice(), given.as_slice());
+        assert_eq!(first, second);
+    }
 }
