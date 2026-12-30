@@ -5592,9 +5592,10 @@ fn test_community_module_shadowed_by_nested_module() {
 /// Asserts that the spec was refused before the run, with `message`.
 fn assert_refused(result: &CheckResult, message: &str) {
     let CheckResult::PrepareError(error) = result else {
-        panic!("expected `{message}` before the run, got: {result:?}");
+        panic!("the run is not refused with `{message}`");
     };
-    assert!(error.to_string().contains(message), "{error}");
+    let text = format!("{error:?}");
+    assert!(text.contains(message), "{text}");
 }
 
 fn tla_output(path: &str) -> std::process::Output {
