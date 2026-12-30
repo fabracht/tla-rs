@@ -294,6 +294,61 @@ fn a_step_changes_the_level_in_a_refinement() {
     }
 }
 
+/// After a step `Trace` has one state more and the same first state, in the subscript of `[A]_v`
+/// as in the action (#887).
+#[test]
+fn a_step_adds_a_state_to_the_trace_in_a_subscript() {
+    for (name, property, expected) in [
+        ("length", "[][FALSE]_(Len(Trace))", PROPERTY_VIOLATED),
+        ("beside", "[][x' # x]_<<x, Len(Trace)>>", PROPERTY_VIOLATED),
+        ("whole", "[][Len(Trace') = Len(Trace) + 1]_Trace", HOLDS),
+        ("first", "[][FALSE]_(Trace[1])", HOLDS),
+        (
+            "second",
+            "[][FALSE]_(IF Len(Trace) > 1 THEN Trace[2].x ELSE 2)",
+            HOLDS,
+        ),
+        ("last", "[][x' > x]_(Trace[Len(Trace)])", HOLDS),
+        (
+            "last_false",
+            "[][FALSE]_(Trace[Len(Trace)])",
+            PROPERTY_VIOLATED,
+        ),
+        ("level", "[][FALSE]_(Len(Trace) - TLCGet(\"level\"))", HOLDS),
+    ] {
+        let body = format!(
+            "LOCAL INSTANCE TLCExt\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == {property}"
+        );
+        for engine in ENGINES {
+            let name = format!("trace_subscript_{name}");
+            let (code, text) = run_with("PROPERTY P", &name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// `--check-refinement` reads a `Trace` that the `WITH` gives a variable at the state after the
+/// step too.
+#[test]
+fn a_step_adds_a_state_to_the_trace_in_a_refinement() {
+    for (name, given, by, expected) in [
+        ("length", "Len(Trace)", 1, HOLDS),
+        ("length_by_two", "Len(Trace)", 2, PROPERTY_VIOLATED),
+        ("first", "Trace[1].x", 1, HOLDS),
+    ] {
+        let body = format!(
+            "LOCAL INSTANCE TLCExt\nI == INSTANCE Counter WITH y <- {given}\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\n====\n\
+             ---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE y\nInit == y = 1\n\
+             Next == y' = y + {by}"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("trace_refined_{name}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{name}: {text}");
+    }
+}
+
 /// A step whose values cannot be compared is an error, with `[A]_v` as with `--check-refinement`,
 /// and a value that denotes the same at each level does not change.
 #[test]

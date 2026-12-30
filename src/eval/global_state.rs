@@ -1164,6 +1164,15 @@ pub(crate) fn leave_next_state() {
     });
 }
 
+/// `evaluate`, which reads the state after a step from the state that `env` holds: `Trace` ends
+/// with both and `TLCGet("level")` is that of the later one.
+pub(crate) fn after_step_from<T>(env: &Env, evaluate: impl FnOnce() -> T) -> T {
+    enter_next_state(env);
+    let result = at_next_level(evaluate);
+    leave_next_state();
+    result
+}
+
 fn state_record(vars: &[Arc<str>], values: &[Value]) -> Value {
     Value::record(vars.iter().cloned().zip(values.iter().cloned()).collect())
 }
