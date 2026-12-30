@@ -96,6 +96,8 @@ thread_local! {
     pub(super) static TLC_STATE: RefCell<BTreeMap<Value, Value>> = const { RefCell::new(BTreeMap::new()) };
     static INITIAL_STATES: Cell<i64> = const { Cell::new(0) };
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
+    /// How many levels [`at_next_level`] is ahead of the state that the step starts in.
+    static LEVELS_AHEAD: Cell<i64> = const { Cell::new(0) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
     /// [`written_instance_names`] of `PARAMETERIZED_INSTANCES`, until these change.
@@ -646,7 +648,24 @@ pub(crate) fn at_level<T>(level: i64, evaluate: impl FnOnce() -> T) -> T {
 /// `evaluate` in the next state, whose level `TLCGet("level")` is there.
 pub(crate) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
     let level = CHECKER_STATS.with(|stats| stats.borrow().level);
-    at_level(level + 1, evaluate)
+    let ahead = LEVELS_AHEAD.get();
+    LEVELS_AHEAD.set(ahead + 1);
+    let result = at_level(level + 1, evaluate);
+    LEVELS_AHEAD.set(ahead);
+    result
+}
+
+/// `evaluate` for the value of a constant that the cfg replaces. It has the level of the state
+/// that a step starts in on both sides of the step, since a constant is the same in all states.
+pub(super) fn at_level_of_constants<T>(evaluate: impl FnOnce() -> T) -> T {
+    let ahead = LEVELS_AHEAD.replace(0);
+    if ahead == 0 {
+        return evaluate();
+    }
+    let level = CHECKER_STATS.with(|stats| stats.borrow().level);
+    let result = at_level(level - ahead, evaluate);
+    LEVELS_AHEAD.set(ahead);
+    result
 }
 
 pub fn set_resolved_instances(instances: ResolvedInstances) {

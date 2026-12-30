@@ -233,6 +233,47 @@ fn a_step_changes_the_level_in_a_subscript() {
     }
 }
 
+/// A constant that the cfg replaces by the level is the same on both sides of a step, in the
+/// action and in the subscript.
+#[test]
+fn a_replaced_constant_is_the_same_in_a_subscript() {
+    for (name, property, expected) in [
+        ("alone", "[][FALSE]_c", HOLDS),
+        ("defined", "[][FALSE]_E", HOLDS),
+        ("primed", "[][c' = c /\\ E' = E]_<<x, c>>", HOLDS),
+        ("beside", "[][D' = c]_<<x, c, D>>", PROPERTY_VIOLATED),
+        ("differs", "[][D' = c + 1]_<<x, c, D>>", HOLDS),
+    ] {
+        let body = format!(
+            "CONSTANT c\nD == TLCGet(\"level\")\nLevel == TLCGet(\"level\")\nE == c + 0\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == {property}"
+        );
+        for engine in ENGINES {
+            let name = format!("constant_{name}");
+            let cfg = "CONSTANT c <- Level\nPROPERTY P";
+            let (code, text) = run_with(cfg, &name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// `--check-refinement` does not take a step for a stuttering one if the level it gives a
+/// variable changes.
+#[test]
+fn a_step_changes_the_level_in_a_refinement() {
+    for (by, expected) in [(1, HOLDS), (2, PROPERTY_VIOLATED)] {
+        let body = format!(
+            "---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE y\nInit == y = 1\n\
+             Next == y' = y + {by}\n====\nD == TLCGet(\"level\")\n\
+             I == INSTANCE Counter WITH y <- D\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("refinement_{by}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{by}: {text}");
+    }
+}
+
 /// A Boolean is written `TRUE` or `FALSE` (#633).
 #[test]
 fn a_boolean_is_printed_as_tla_writes_it() {
