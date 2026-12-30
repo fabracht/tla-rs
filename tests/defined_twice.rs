@@ -9,10 +9,15 @@ const REFUSED: i32 = 150;
 /// Checks `body` as the module `Root` beside the module `Other`, and gives the exit code and the
 /// output.
 fn check(name: &str, body: &str) -> (Option<i32>, String) {
+    check_extending(name, "Integers", body)
+}
+
+/// [`check`] of a module `Root` that extends `extends`.
+fn check_extending(name: &str, extends: &str, body: &str) -> (Option<i32>, String) {
     let dir = std::env::temp_dir().join(format!("tla_defined_twice_{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     let root = format!(
-        "---- MODULE Root ----\nEXTENDS Integers\nVARIABLE x\n{body}\n\
+        "---- MODULE Root ----\nEXTENDS {extends}\nVARIABLE x\n{body}\n\
          Init == x = 0\nNext == UNCHANGED x\n====\n"
     );
     std::fs::write(dir.join("Root.tla"), root).unwrap();
@@ -22,6 +27,13 @@ fn check(name: &str, body: &str) -> (Option<i32>, String) {
     std::fs::write(dir.join("Given.tla"), given).unwrap();
     let plain = "---- MODULE Plain ----\nValue == 9\n====\n";
     std::fs::write(dir.join("Plain.tla"), plain).unwrap();
+    let holder = "---- MODULE Holder ----\nEXTENDS Integers\n\
+                  Foo == INSTANCE Given WITH c <- 1\nHeld == Foo!Value\n====\n";
+    std::fs::write(dir.join("Holder.tla"), holder).unwrap();
+    let hiding = holder
+        .replace("Holder", "Hiding")
+        .replace("Foo ==", "LOCAL Foo ==");
+    std::fs::write(dir.join("Hiding.tla"), hiding).unwrap();
     std::fs::write(dir.join("Root.cfg"), "INIT Init\nNEXT Next\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .arg("Root.tla")
@@ -165,5 +177,157 @@ fn a_name_that_sany_accepts_again_is_accepted() {
     ] {
         let (code, text) = check(name, body);
         assert_eq!(code, Some(ACCEPTED), "{name}: {text}");
+    }
+}
+
+/// Of a named instance that a module gets from another and repeats, the first counts too,
+/// whichever way it gets it, with a warning.
+#[test]
+fn the_first_instance_counts_across_modules() {
+    let own = "Foo == INSTANCE Given WITH c <- 2";
+    let nested = |body: &str| {
+        format!("---- MODULE Inner ----\n{body}\nInside == Foo!Value\n====\nJ == INSTANCE Inner")
+    };
+    let around = "Foo == INSTANCE Given WITH c <- 1";
+    for (name, extends, body, checked, is_repeated) in [
+        (
+            "extended",
+            "Holder",
+            own.to_owned(),
+            "Foo!Value + Held = 2",
+            true,
+        ),
+        (
+            "unnamed",
+            "Integers",
+            format!("INSTANCE Holder\n{own}"),
+            "Foo!Value + Held = 2",
+            true,
+        ),
+        (
+            "unnamed_later",
+            "Integers",
+            format!("{own}\nINSTANCE Holder"),
+            "<<Foo!Value, Held>> = <<2, 1>>",
+            false,
+        ),
+        (
+            "own_local",
+            "Holder",
+            format!("LOCAL {own}"),
+            "Foo!Value = 1",
+            true,
+        ),
+        (
+            "hidden",
+            "Hiding",
+            own.to_owned(),
+            "<<Foo!Value, Held>> = <<2, 1>>",
+            false,
+        ),
+        (
+            "nested",
+            "Integers",
+            format!("{around}\n{}", nested(own)),
+            "J!Inside = 1",
+            false,
+        ),
+        (
+            "nested_first",
+            "Integers",
+            format!("{}\n{around}", nested(own)),
+            "J!Inside = 2",
+            false,
+        ),
+        (
+            "nested_in_extending",
+            "Holder",
+            nested(own),
+            "J!Inside = 1",
+            false,
+        ),
+        (
+            "nested_extends",
+            "Integers",
+            nested(&format!("EXTENDS Holder\n{own}")),
+            "J!Inside = 1",
+            false,
+        ),
+    ] {
+        let body = format!("{body}\nASSUME {checked}");
+        let (code, text) = check_extending(&format!("across_{name}"), extends, &body);
+        assert_eq!(code, Some(ACCEPTED), "{name}: {text}");
+        assert_eq!(
+            text.contains("the first one counts"),
+            is_repeated,
+            "{name}: {text}"
+        );
+    }
+}
+
+/// Another instance of the name, for a module of its own or with parameters, is refused.
+#[test]
+fn another_instance_of_an_imported_name_is_refused() {
+    for (name, extends, body, place) in [
+        (
+            "module",
+            "Holder",
+            "Foo == INSTANCE Other WITH c <- 2",
+            "in module Holder",
+        ),
+        (
+            "unnamed",
+            "Integers",
+            "INSTANCE Holder\nFoo == INSTANCE Other WITH c <- 2",
+            "in module Holder",
+        ),
+        (
+            "parameters",
+            "Holder",
+            "Foo(k) == INSTANCE Given WITH c <- k",
+            "in module Holder",
+        ),
+        (
+            "nested",
+            "Integers",
+            "Foo == INSTANCE Given WITH c <- 1\n---- MODULE Inner ----\n\
+             Foo == INSTANCE Plain\n====\nJ == INSTANCE Inner\nASSUME J!Foo!Value = 9",
+            "in a module around this one",
+        ),
+    ] {
+        let (code, text) = check_extending(&format!("another_{name}"), extends, body);
+        assert_eq!(code, Some(REFUSED), "{name}: {text}");
+        assert!(
+            text.contains("multiple definitions of `Foo`") && text.contains(place),
+            "{name}: {text}"
+        );
+    }
+}
+
+/// The substitutions of an instance that does not count have to be right too.
+#[test]
+fn a_repeated_instance_has_its_substitutions_checked() {
+    let first = "Foo == INSTANCE Given WITH c <- 1";
+    for (kind, repeated, message) in [
+        (
+            "missing",
+            "Foo == INSTANCE Given",
+            "Substitution missing for symbol c",
+        ),
+        (
+            "illegal",
+            "Foo == INSTANCE Given WITH c <- 2, zz <- 3",
+            "'zz' is not a legal target",
+        ),
+    ] {
+        for (place, extends, body) in [
+            ("inside", "Integers", format!("{first}\n{repeated}")),
+            ("across", "Holder", repeated.to_owned()),
+        ] {
+            let name = format!("{kind}_{place}");
+            let (code, text) = check_extending(&name, extends, &body);
+            assert_eq!(code, Some(REFUSED), "{name}: {text}");
+            assert!(text.contains(message), "{name}: {text}");
+        }
     }
 }

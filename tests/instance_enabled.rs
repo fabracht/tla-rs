@@ -474,3 +474,27 @@ fn a_chain_of_unnamed_instances_takes_no_exponential_time() {
     assert_exit("chain", &modules, body, "INVARIANT Inv", HOLDS);
     assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }
+
+/// A temporal property taken from an instance can use an instance that its module imports (#769).
+#[test]
+fn a_property_of_an_instance_uses_an_instance_its_module_imports() {
+    let modules = [
+        ("Lib", "CONSTANT k\nR(n) == n + k"),
+        (
+            "Mid",
+            "Y == INSTANCE Lib WITH k <- 1\nReaches(x) == <>(Y!R(0) = x)",
+        ),
+        ("Holder", "INSTANCE Mid"),
+    ];
+    for (name, next, expected) in [
+        ("holds", "x = 0 /\\ x' = 1", HOLDS),
+        ("fails", "x = 0 /\\ x' = 2", PROPERTY_VIOLATED),
+    ] {
+        let root = format!(
+            "VARIABLE x\nI == INSTANCE Holder\nInit == x = 0\nNext == {next}\n\
+             Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nProp == I!Reaches(x)"
+        );
+        let name = format!("imported_instance_{name}");
+        assert_root(&name, &modules, &root, "PROPERTY Prop", expected);
+    }
+}

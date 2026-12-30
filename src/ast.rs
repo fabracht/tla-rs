@@ -1122,6 +1122,8 @@ pub struct WrittenNames {
     pub theorems: BTreeMap<Arc<str>, (usize, usize)>,
     /// The definitions of functions, `f[x \in S] == e`, which can use their own names.
     pub functions: BTreeSet<Arc<str>>,
+    /// The instances left out because the module has one of the same module under the name.
+    pub repeated: Vec<InstanceDecl>,
 }
 
 /// Where a nested module is written, and what it sees there.

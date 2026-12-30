@@ -109,7 +109,7 @@ fn a_local_definition_is_unknown_to_the_module_extending_it() {
     ] {
         assert_unknown(name, extends, value, &inner, message);
     }
-    let message = "undefined variable `Unsupported`";
+    let message = "Unknown operator `Unsupported`";
     assert_unknown(
         "HiddenStandard",
         "EXTENDS TLCExt",

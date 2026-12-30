@@ -140,6 +140,22 @@ pub(crate) fn varies_in_search(
     reaches(expr, defs, replacements, &is_search_data)
 }
 
+/// Whether the value of `expr` depends on `TLCGet("level")`, other than through a constant that
+/// the cfg replaces, which has one value on both sides of a step.
+pub(super) fn reads_level(expr: &Expr, defs: &Definitions) -> bool {
+    let is_level = |part: &Expr| match part {
+        Expr::TLCGet(key) => match key.as_ref() {
+            Expr::Lit(Value::Str(key)) => key.as_ref() == "level",
+            Expr::Lit(_) => false,
+            _ => true,
+        },
+        _ => false,
+    };
+    finds_outside(expr, defs, &[], &is_level, &|part| {
+        matches!(part, Expr::ReplacedConstant(..))
+    })
+}
+
 /// Whether `expr` can have different values, or an effect each time, for the copies of a
 /// state that one step generates. The level, the configuration and the `Trace` are the same
 /// for all of them, while a register, any other statistic, a random element and the time can
@@ -290,6 +306,7 @@ pub(crate) fn calls_instance(
 pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>> {
     let mut search = Search {
         is_sought: &|_| false,
+        is_left_out: &|_| false,
         pending: Vec::new(),
         in_constant: false,
     };
@@ -323,8 +340,20 @@ fn reaches(
     replacements: &[(Arc<str>, Arc<str>)],
     is_sought: &dyn Fn(&Expr) -> bool,
 ) -> bool {
+    finds_outside(expr, defs, replacements, is_sought, &|_| false)
+}
+
+/// [`reaches`] without looking into the parts that `is_left_out` holds for.
+fn finds_outside(
+    expr: &Expr,
+    defs: &Definitions,
+    replacements: &[(Arc<str>, Arc<str>)],
+    is_sought: &dyn Fn(&Expr) -> bool,
+    is_left_out: &dyn Fn(&Expr) -> bool,
+) -> bool {
     let mut search = Search {
         is_sought,
+        is_left_out,
         pending: Vec::new(),
         in_constant: false,
     };
@@ -416,6 +445,7 @@ impl Use {
 
 struct Search<'a> {
     is_sought: &'a dyn Fn(&Expr) -> bool,
+    is_left_out: &'a dyn Fn(&Expr) -> bool,
     /// What the expressions looked at use.
     pending: Vec<Use>,
     /// [`Use::in_constant`] of the expression looked at.
@@ -426,6 +456,9 @@ impl Search<'_> {
     /// Whether `is_sought` holds for a part of `expr`, inside binders of the names in
     /// `bound`. If not, what `expr` uses is pending.
     fn finds(&mut self, expr: &Expr, bound: &mut Vec<Arc<str>>) -> bool {
+        if (self.is_left_out)(expr) {
+            return false;
+        }
         let outside = bound.len();
         let is_fixed = self.in_constant && matches!(expr, Expr::RandomElement(_));
         let found = (!is_fixed && (self.is_sought)(expr)) || self.finds_inside(expr, bound);

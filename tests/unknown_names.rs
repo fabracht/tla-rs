@@ -129,6 +129,11 @@ fn an_unknown_name_is_found_before_the_run() {
             "`J` (line 6): it is used in its own definition",
         ),
         (
+            "repeated_substitution",
+            "J == INSTANCE Given WITH c <- 1\nJ == INSTANCE Given WITH c <- mising",
+            "`mising` (line 7)",
+        ),
+        (
             "later_instance",
             "Bad == J!Value\nJ == INSTANCE Given WITH c <- 1",
             "`J` (line 6): it is defined later, on line 7",
@@ -195,6 +200,11 @@ fn names_known_where_they_stand_are_accepted() {
         (
             "repeated_instance",
             "Uses == H!Value\nH == INSTANCE Given WITH c <- H!Value + 1\nASSUME Uses = 7 /\\ H!Value = 7",
+            "",
+        ),
+        (
+            "repeated_with_first",
+            "J == INSTANCE Given WITH c <- 1\nJ == INSTANCE Given WITH c <- J!Value\nASSUME J!Value = 1",
             "",
         ),
         (
