@@ -496,6 +496,112 @@ fn a_definition_around_keeps_its_instances_and_imports_in_a_nested_module() {
     }
 }
 
+/// A selected part of a definition around, and one that uses a standard operator that the nested
+/// module has another definition of, keep their meaning too, at any depth.
+#[test]
+fn a_selection_of_a_definition_around_keeps_its_meaning_in_a_nested_module() {
+    let modules = [
+        (
+            "Own",
+            "EXTENDS Integers\nFoo == 1\nJ == 11\nLen(s) == 300\nf == [n \\in 0..5 |-> 100]\n\
+             a ++ b == a + b\na \\o b == 8",
+        ),
+        ("Around", "Foo == 7"),
+    ];
+    for (name, extends, around, shown, conjunct) in [
+        (
+            "argument",
+            "Integers",
+            "Foo == 2\nUses(n) == <<Foo + n, 0>>",
+            "<<Uses(5)!1, Foo>>",
+            "<<7, 1>>",
+        ),
+        (
+            "function",
+            "Integers",
+            "f[n \\in 0..5] == n * 2\nUses == <<f[3], 1>>",
+            "<<Uses!1, f[3]>>",
+            "<<6, 100>>",
+        ),
+        (
+            "infix",
+            "Integers",
+            "a ++ b == a * b\nUses == <<3 ++ 6, 1>>",
+            "<<Uses!1, 3 ++ 6>>",
+            "<<18, 9>>",
+        ),
+        (
+            "label",
+            "Integers",
+            "Foo == 2\nUses == lab:: Foo + 10",
+            "<<Uses!lab, Foo>>",
+            "<<12, 1>>",
+        ),
+        (
+            "twice",
+            "Integers",
+            "Foo == 2\nMore == Foo * 100\nUses == <<More, <<Foo, 4>>>>",
+            "<<Uses!1, Uses!2!1, Foo>>",
+            "<<200, 2, 1>>",
+        ),
+        (
+            "imported",
+            "Integers, Around",
+            "Uses == <<Foo, 1>>",
+            "<<Uses!1, Foo>>",
+            "<<7, 1>>",
+        ),
+        (
+            "instance",
+            "Integers",
+            "J == INSTANCE Around\nUses == <<J!Foo, 1>>",
+            "<<Uses!1, J>>",
+            "<<7, 11>>",
+        ),
+        (
+            "standard",
+            "Integers, Sequences",
+            "Uses == <<Len(<<7>>), 3>>",
+            "<<Uses, Uses!1, Len(<<7>>)>>",
+            "<<<<1, 3>>, 1, 300>>",
+        ),
+        (
+            "concatenation",
+            "Integers, Sequences",
+            "Uses == <<1>> \\o <<2>>",
+            "<<Uses, 1 \\o 2>>",
+            "<<<<1, 2>>, 8>>",
+        ),
+        (
+            "local",
+            "Integers",
+            "LOCAL INSTANCE Sequences\nUses == Len(<<7>>)",
+            "<<Uses, Len(<<7>>)>>",
+            "<<1, 300>>",
+        ),
+    ] {
+        let direct = format!(
+            "---- MODULE Inside ----\nEXTENDS Own\nShown == {shown}\n====\nI == INSTANCE Inside"
+        );
+        let deeper = format!(
+            "---- MODULE Middle ----\nEXTENDS Own\n---- MODULE Inside ----\nShown == {shown}\n\
+             ====\nN == INSTANCE Inside\nShown == N!Shown\n====\nI == INSTANCE Middle"
+        );
+        for (depth, nested) in [("direct", direct), ("deeper", deeper)] {
+            let definitions = format!(
+                "EXTENDS {extends}\nVARIABLE x\n{around}\n{nested}\nInv == I!Shown = {conjunct}"
+            );
+            assert_exit(
+                &format!("select_{name}_{depth}"),
+                &modules,
+                &definitions,
+                "INVARIANT Inv",
+                0,
+            );
+        }
+    }
+}
+
 /// A constant or a variable of the module that a nested one extends comes before a definition
 /// around it, so a `WITH` gives its value, and a definition before an instance of that name.
 #[test]

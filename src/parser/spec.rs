@@ -147,6 +147,9 @@ impl Parser {
         self.named_levels = nested.named_levels;
         self.integer_slash = nested.integer_slash;
         self.slash_defined = nested.slash_defined;
+        for selection in &nested.selections_around {
+            self.define_selection_for_nested(selection);
+        }
         self.nested_modules.insert(name.clone(), Arc::new(spec));
         self.nested_paths.insert(name, path);
         self.passed_module_bounds = close + 1;
@@ -161,6 +164,7 @@ impl Parser {
         let mut tokens = self.tokens[..end].to_vec();
         let end_span = tokens.last().map_or(Span::empty(), |token| token.span);
         tokens.push(Spanned::new(Token::Eof, end_span));
+        let extended = self.extended_names.get(&path).cloned().unwrap_or_default();
         let enclosing = Enclosing {
             modules: self
                 .enclosing
@@ -196,8 +200,9 @@ impl Parser {
                 .chain(&self.constants)
                 .cloned()
                 .collect(),
+            until: self.pos,
+            rereads_differ: self.enclosing.rereads_differ || !extended.is_empty(),
         };
-        let extended = self.extended_names.get(&path).cloned().unwrap_or_default();
         let mut nested = Parser {
             tokens,
             module_name: Some(path),
@@ -212,6 +217,7 @@ impl Parser {
             specification_names: Vec::new(),
             local_definitions: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
+            selections_around: BTreeSet::new(),
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
             ..self.clone()
@@ -745,31 +751,45 @@ impl Parser {
     fn define_requested_selections(&mut self) {
         let requested: Vec<Selection> = self.requested_selections.iter().cloned().collect();
         for selection in requested {
-            let name = selection.name();
-            if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
-                continue;
+            self.define_selection(&selection);
+        }
+    }
+
+    /// Defines `selection` for a module nested here, or has the module around this one do so if
+    /// that one defines its base.
+    fn define_selection_for_nested(&mut self, selection: &Selection) {
+        if self.is_defined_around(&selection.base) {
+            self.refer_to_selection_around(selection.clone());
+        } else {
+            self.define_selection(selection);
+        }
+    }
+
+    fn define_selection(&mut self, selection: &Selection) {
+        let name = selection.name();
+        if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
+            return;
+        }
+        let Some(defined) = self.selection_definition(selection) else {
+            return;
+        };
+        let (params, body) = match defined {
+            Ok(defined) => defined,
+            Err(error) => {
+                let span = self
+                    .definition_bodies
+                    .get(&selection.base)
+                    .and_then(|body| self.tokens.get(body.start))
+                    .map_or(Span::empty(), |token| token.span);
+                let label = format!("subexpression '{name}'");
+                let body = self.unparsed(&name, &label, span, error);
+                (Vec::new(), body)
             }
-            let Some(defined) = self.selection_definition(&selection) else {
-                continue;
-            };
-            let (params, body) = match defined {
-                Ok(defined) => defined,
-                Err(error) => {
-                    let span = self
-                        .definition_bodies
-                        .get(&selection.base)
-                        .and_then(|body| self.tokens.get(body.start))
-                        .map_or(Span::empty(), |token| token.span);
-                    let label = format!("subexpression '{name}'");
-                    let body = self.unparsed(&name, &label, span, error);
-                    (Vec::new(), body)
-                }
-            };
-            if params.is_empty() {
-                self.definitions.insert(name, body);
-            } else {
-                self.fn_definitions.insert(name, (params, body));
-            }
+        };
+        if params.is_empty() {
+            self.definitions.insert(name, body);
+        } else {
+            self.fn_definitions.insert(name, (params, body));
         }
     }
 

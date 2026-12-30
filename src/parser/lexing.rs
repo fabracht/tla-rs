@@ -25,6 +25,11 @@ pub(super) struct Enclosing {
     /// The variables and constants they declare before it, and those they see
     /// themselves.
     pub(super) declared: BTreeSet<Arc<str>>,
+    /// The first token of the module nested in them: what they define is written before it.
+    pub(super) until: usize,
+    /// Whether the module or one around it has [`super::standard_names::ExtendedNames`], so the
+    /// text of a definition around it can mean something else in it.
+    pub(super) rereads_differ: bool,
 }
 
 /// The new value of an `EXCEPT` update that is being parsed.
@@ -174,6 +179,8 @@ pub struct Parser {
     pub(super) let_bodies: Vec<(Arc<str>, super::subexpression::DefinitionBody)>,
     /// The subexpression names of definitions the module does not define.
     pub(super) selection_requests: BTreeMap<Selection, (usize, usize)>,
+    /// The subexpression names of definitions around this nested module.
+    pub(super) selections_around: BTreeSet<Selection>,
     /// The subexpression names, requested by the modules using this one, that it
     /// defines when it defines their base.
     pub(super) requested_selections: BTreeSet<Selection>,
@@ -356,6 +363,7 @@ impl Parser {
             definition_bodies: BTreeMap::new(),
             let_bodies: Vec::new(),
             selection_requests: BTreeMap::new(),
+            selections_around: BTreeSet::new(),
             requested_selections: BTreeSet::new(),
         })
     }

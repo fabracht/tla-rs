@@ -226,6 +226,10 @@ impl Parser {
     /// one this module takes from a module it extends is a call of the
     /// definition [`Selection::name`], which that module adds when it is parsed
     /// with the selection requested.
+    ///
+    /// One of a module around this nested one is read here too, unless its text can mean
+    /// something else here. That module defines the selection in either case, because it does
+    /// not know how the nested one is parsed when an instance of it is made.
     pub(super) fn select_subexpression(
         &mut self,
         name: Arc<str>,
@@ -278,6 +282,23 @@ impl Parser {
             ))
             .with_span(name_span));
         }
+        if in_let.is_none() && self.is_defined_around(&name) {
+            let selection = Selection {
+                base: name.clone(),
+                selectors: selectors.clone(),
+                qualified: false,
+            };
+            let selected = selection.name();
+            self.refer_to_selection_around(selection);
+            if self.enclosing.rereads_differ {
+                let arguments: Vec<Expr> =
+                    arguments.into_iter().chain(selector_arguments).collect();
+                return Ok(match arguments.is_empty() {
+                    true => Expr::Var(selected),
+                    false => Expr::FnCall(selected, arguments),
+                });
+            }
+        }
         let (params, selected) = self
             .selected_definition(&body, &selectors, in_let.is_none())
             .map_err(|error| match error.span {
@@ -289,6 +310,20 @@ impl Parser {
             true => selected,
             false => self.inline_call(&params, &selected, arguments),
         })
+    }
+
+    /// Whether the definition `name` is written in a module around this nested one.
+    pub(super) fn is_defined_around(&self, name: &str) -> bool {
+        self.definition_bodies
+            .get(name)
+            .is_some_and(|body| body.start < self.enclosing.until)
+    }
+
+    /// Declares `selection`, whose base a module around this nested one defines, as a definition
+    /// that it has from there.
+    pub(super) fn refer_to_selection_around(&mut self, selection: Selection) {
+        self.enclosing.definitions.insert(selection.name());
+        self.selections_around.insert(selection);
     }
 
     /// The subexpression of `operator` of `instance` named by the selectors at

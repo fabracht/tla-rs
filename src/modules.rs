@@ -192,6 +192,9 @@ struct ScopeNames {
     constants: BTreeSet<Arc<str>>,
     definitions: BTreeSet<Arc<str>>,
     instances: Vec<InstanceDecl>,
+    /// The module that writes each name or has it from an unnamed `INSTANCE`, for those that
+    /// `EXTENDS` brings.
+    origins: BTreeMap<Arc<str>, Arc<str>>,
 }
 
 impl ScopeNames {
@@ -211,6 +214,14 @@ impl ScopeNames {
             .chain(instances.filter_map(|inst| inst.alias.as_ref()))
     }
 
+    /// Notes `module` as the origin of the names that have none.
+    fn originate_in(&mut self, module: &Arc<str>) {
+        let names: Vec<Arc<str>> = self.names().cloned().collect();
+        for name in names {
+            self.origins.entry(name).or_insert_with(|| module.clone());
+        }
+    }
+
     /// Leaves out the definitions of `names`.
     fn forget(&mut self, names: &BTreeSet<Arc<str>>) {
         self.definitions.retain(|name| !names.contains(name));
@@ -224,6 +235,10 @@ impl ScopeNames {
     fn include(&mut self, other: &ScopeNames) {
         self.variables.extend(other.variables.iter().cloned());
         self.constants.extend(other.constants.iter().cloned());
+        for (name, origin) in &other.origins {
+            let known = self.origins.entry(name.clone());
+            known.or_insert_with(|| origin.clone());
+        }
         self.include_definitions(other);
     }
 
@@ -696,7 +711,7 @@ impl ModuleRegistry {
     }
 
     /// The [`crate::ast::extended_key`]s of the nested module `path` of `outermost` and of those
-    /// it is nested in: the names that one sees both around it and through what it extends. With
+    /// it is nested in: the names that one sees with different definitions around it and through what it extends. With
     /// them come the standard names that the modules around one import another definition of.
     fn names_extended_in(
         &mut self,
@@ -718,22 +733,31 @@ impl ModuleRegistry {
             let symbols = self.imported_symbols(&nested.extends, None, &[], base_path);
             let names = self.imported_names(&nested.extends, &[], base_path);
             let around = self.imported_names(&scope.extends, &scope.instances, base_path);
-            let written_around: BTreeSet<Arc<str>> = self
-                .imported_symbols(&scope.extends, None, &scope.instances, base_path)
-                .into_iter()
-                .filter(|(_, (source, _))| *source == SymbolSource::Specification)
-                .map(|(name, _)| name)
+            let symbols_around =
+                self.imported_symbols(&scope.extends, None, &scope.instances, base_path);
+            let is_same = |name: &Arc<str>| {
+                let source = source_among(&symbols, name);
+                !scope.captured.contains(name)
+                    && source == source_among(&symbols_around, name)
+                    && (source == Some(SymbolSource::Standard)
+                        || (names.origins.contains_key(name)
+                            && names.origins.get(name) == around.origins.get(name)))
+            };
+            let seen_around: BTreeSet<&Arc<str>> = scope
+                .captured
+                .iter()
+                .chain(around.names())
+                .chain(symbols_around.keys())
                 .collect();
-            let seen_around: BTreeSet<&Arc<str>> =
-                scope.captured.iter().chain(around.names()).collect();
-            for name in seen_around {
+            for name in seen_around.into_iter().filter(|name| !is_same(name)) {
                 let is_standard = match symbols.get(name) {
                     Some((source, _)) => *source == SymbolSource::Standard,
                     None if names.contains(name) => false,
                     None => continue,
                 };
                 keys.insert(crate::ast::extended_key(path, name, is_standard));
-                if is_standard && written_around.contains(name) {
+                let around = source_among(&symbols_around, name);
+                if is_standard && around == Some(SymbolSource::Specification) {
                     keys.insert(name.clone());
                 }
             }
@@ -943,7 +967,9 @@ impl ModuleRegistry {
                 .filter(|inst| inst.alias.is_some())
                 .cloned()
                 .collect(),
+            origins: BTreeMap::new(),
         };
+        names.originate_in(module);
         let extends = loaded.extends.clone();
         let captured = loaded.nested.as_ref().map(|scope| scope.captured.clone());
         self.exported.insert(module.clone(), Arc::default());
@@ -957,6 +983,7 @@ impl ModuleRegistry {
             .filter(|key| !self.can_show(module, key, base_path))
             .collect();
         names.forget(&hidden);
+        names.originate_in(module);
         let names = Arc::new(names);
         self.exported.insert(module.clone(), names.clone());
         names
@@ -3207,6 +3234,14 @@ fn redefinable_names() -> impl Iterator<Item = Arc<str>> {
 enum SymbolSource {
     Standard,
     Specification,
+}
+
+/// Where the definition of `name` among the `symbols` that a module imports is written.
+fn source_among(
+    symbols: &BTreeMap<Arc<str>, (SymbolSource, bool)>,
+    name: &Arc<str>,
+) -> Option<SymbolSource> {
+    symbols.get(name).map(|(source, _)| *source)
 }
 
 /// The [`redefinable_names`] that a module shows, each with the first definition of it.
