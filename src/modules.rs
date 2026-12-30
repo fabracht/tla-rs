@@ -202,6 +202,15 @@ impl ScopeNames {
             || declares_instance(&self.instances, name)
     }
 
+    fn names(&self) -> impl Iterator<Item = &Arc<str>> {
+        let instances = self.instances.iter();
+        self.variables
+            .iter()
+            .chain(&self.constants)
+            .chain(&self.definitions)
+            .chain(instances.filter_map(|inst| inst.alias.as_ref()))
+    }
+
     /// Leaves out the definitions of `names`.
     fn forget(&mut self, names: &BTreeSet<Arc<str>>) {
         self.definitions.retain(|name| !names.contains(name));
@@ -687,7 +696,8 @@ impl ModuleRegistry {
     }
 
     /// The [`crate::ast::extended_key`]s of the nested module `path` of `outermost` and of those
-    /// it is nested in: the names that one sees both around it and through what it extends.
+    /// it is nested in: the names that one sees both around it and through what it extends. With
+    /// them come the standard names that the modules around one import another definition of.
     fn names_extended_in(
         &mut self,
         path: &str,
@@ -707,14 +717,26 @@ impl ModuleRegistry {
             };
             let symbols = self.imported_symbols(&nested.extends, None, &[], base_path);
             let names = self.imported_names(&nested.extends, &[], base_path);
-            keys.extend(scope.captured.iter().filter_map(|name| {
+            let around = self.imported_names(&scope.extends, &scope.instances, base_path);
+            let written_around: BTreeSet<Arc<str>> = self
+                .imported_symbols(&scope.extends, None, &scope.instances, base_path)
+                .into_iter()
+                .filter(|(_, (source, _))| *source == SymbolSource::Specification)
+                .map(|(name, _)| name)
+                .collect();
+            let seen_around: BTreeSet<&Arc<str>> =
+                scope.captured.iter().chain(around.names()).collect();
+            for name in seen_around {
                 let is_standard = match symbols.get(name) {
                     Some((source, _)) => *source == SymbolSource::Standard,
                     None if names.contains(name) => false,
-                    None => return None,
+                    None => continue,
                 };
-                Some(crate::ast::extended_key(path, name, is_standard))
-            }));
+                keys.insert(crate::ast::extended_key(path, name, is_standard));
+                if is_standard && written_around.contains(name) {
+                    keys.insert(name.clone());
+                }
+            }
         }
         keys
     }

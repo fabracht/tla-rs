@@ -52,7 +52,8 @@ fn names_module(tokens: &[Spanned<Token>], at: usize) -> bool {
 
 /// Makes the name of a standard operator an identifier in each module of `tokens` that defines,
 /// declares or binds it, or sees it so from around it, and everywhere if it is among the
-/// `imported`, which other modules define. SANY refuses to give a name another meaning where the
+/// `imported`, which other modules define, but in a nested module that extends the standard one.
+/// SANY refuses to give a name another meaning where the
 /// standard operator is visible, so such a module does not use that one, except after an unnamed
 /// `INSTANCE`, which can bring it in, below a definition with a parameter or bound variable of the
 /// name. A nested module does not see one from around it if it is among its `extended` names.
@@ -102,7 +103,12 @@ pub(super) fn name_own(
                     && innermost(*at).is_none_or(|range| range.contains(&offset))
             })
         };
-        imported.contains(name) || in_module || around()
+        let is_standard = || {
+            extending
+                .iter()
+                .any(|(range, names)| range.contains(&offset) && names.get(name) == Some(&true))
+        };
+        in_module || around() || (imported.contains(name) && !is_standard())
     };
     let mut named = BTreeSet::new();
     for token in tokens {

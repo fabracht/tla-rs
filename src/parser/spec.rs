@@ -52,6 +52,18 @@ struct BehaviorConjuncts {
     liveness_properties: Vec<LivenessProperty>,
 }
 
+/// Whether `body`, as written, uses one of `names`, that of an instance among them.
+fn uses_one_of(body: &Expr, names: &BTreeSet<Arc<str>>) -> bool {
+    let is_used = |name: &Arc<str>| {
+        let first = name.split('!').next().unwrap_or(name);
+        names.contains(name) || names.contains(first)
+    };
+    crate::eval::visit_subexpressions(body, &|part| match part {
+        Expr::QualifiedCall(instance, ..) => uses_one_of(instance, names),
+        _ => crate::eval::names_of(part).iter().any(is_used),
+    })
+}
+
 impl Parser {
     /// The [`infix_key`] of the operator `tok`, when a module may define it.
     pub(super) fn infix_op_name(tok: &Token) -> Option<Arc<str>> {
@@ -216,14 +228,7 @@ impl Parser {
     /// it, for an instance of the module to resolve where it is declared.
     fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) {
         loop {
-            let uses = |body: &Expr| {
-                crate::eval::visit_subexpressions(body, &|part| match part {
-                    Expr::Var(name) | Expr::Prime(name) => names.contains(name),
-                    Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => names.contains(name),
-                    Expr::Unchanged(unchanged) => unchanged.iter().any(|name| names.contains(name)),
-                    _ => false,
-                })
-            };
+            let uses = |body: &Expr| uses_one_of(body, &names);
             let constants = self.definitions.iter().filter(|(_, body)| uses(body));
             let operators = self
                 .fn_definitions

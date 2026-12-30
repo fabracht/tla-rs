@@ -418,6 +418,84 @@ fn a_definition_around_keeps_its_names_in_a_nested_module() {
     assert_module("around_variable", &extended, &variable, cfg, 12);
 }
 
+/// The same when the definition around calls through an instance of that name, or has the name
+/// from a module that is imported around.
+#[test]
+fn a_definition_around_keeps_its_instances_and_imports_in_a_nested_module() {
+    let modules = [
+        (
+            "Own",
+            "EXTENDS Integers\nQ(z) == z\nJ == 11\nFoo == 1\nK == INSTANCE Other",
+        ),
+        ("Other", "Val == 5"),
+        ("Value", "EXTENDS Integers\nCONSTANT k\nVal == k + 100"),
+        ("Around", "Foo == 7"),
+        ("Counts", "Len(a) == 9"),
+    ];
+    for (name, extends, around, inside, shown, conjunct) in [
+        (
+            "arguments",
+            "Integers",
+            "Q(z) == INSTANCE Value WITH k <- z\nUses(z) == Q(z)!Val",
+            "Own",
+            "<<Uses(3), Q(3)>>",
+            "<<103, 3>>",
+        ),
+        (
+            "static",
+            "Integers",
+            "J == INSTANCE Value WITH k <- 2\nUses(z) == J!Val + z",
+            "Own",
+            "<<Uses(3), J>>",
+            "<<105, 11>>",
+        ),
+        (
+            "both",
+            "Integers",
+            "K == INSTANCE Value WITH k <- 2\nUses(z) == K!Val + z",
+            "Own",
+            "<<Uses(3), K!Val>>",
+            "<<105, 5>>",
+        ),
+        (
+            "extended",
+            "Integers, Around",
+            "Uses == Foo * 10",
+            "Own",
+            "<<Uses, Foo>>",
+            "<<70, 1>>",
+        ),
+        (
+            "instanced",
+            "Integers",
+            "INSTANCE Around\nUses == Foo * 10",
+            "Own",
+            "<<Uses, Foo>>",
+            "<<70, 1>>",
+        ),
+        (
+            "standard",
+            "Integers, Counts",
+            "Uses == Len(0) * 10",
+            "Sequences",
+            "<<Uses, Len(<<1>>)>>",
+            "<<90, 1>>",
+        ),
+    ] {
+        let definitions = format!(
+            "EXTENDS {extends}\nVARIABLE x\n{around}\n---- MODULE Inside ----\nEXTENDS {inside}\n\
+             Shown == {shown}\n====\nI == INSTANCE Inside\nInv == I!Shown = {conjunct}"
+        );
+        assert_exit(
+            &format!("import_{name}"),
+            &modules,
+            &definitions,
+            "INVARIANT Inv",
+            0,
+        );
+    }
+}
+
 /// A constant or a variable of the module that a nested one extends comes before a definition
 /// around it, so a `WITH` gives its value, and a definition before an instance of that name.
 #[test]
