@@ -77,6 +77,10 @@ fn a_second_definition_is_refused() {
             "after_unparsed",
             "Unused == TRUE -+-> TRUE\nFoo == 1\nFoo == 2",
         ),
+        (
+            "after_unparsed_let",
+            "LOCAL Bar == LET\n    Zoo == 1 IN TRUE -+-> TRUE\nFoo == 1\nFoo == 2",
+        ),
         ("variable", "x == 1"),
         ("constant_later", "Foo == 1\nCONSTANT Foo"),
         ("variable_later", "Foo == 1\nVARIABLE Foo"),
@@ -173,6 +177,18 @@ fn a_name_that_sany_accepts_again_is_accepted() {
             "instance_after_open_let",
             "LOCAL Bar ==\n  LET Foo == INSTANCE Given WITH c <- 1\n      J == 1 IN TRUE -+-> TRUE\n\
              Foo == INSTANCE Given WITH c <- 7\nASSUME Foo!Value = 7",
+        ),
+        (
+            "nested_after_unparsed_let",
+            "LOCAL Bar == LET\n    Foo == 1\n    Goo == LET Hoo == 2 IN Hoo IN TRUE -+-> TRUE\n\
+             ---- MODULE Inner ----\nFoo == 3\nHoo == 4\n====\nI == INSTANCE Inner\n\
+             ASSUME I!Foo + I!Hoo = 7",
+        ),
+        (
+            "instances_after_unparsed_let",
+            "LOCAL Bar == LET\n    Zoo == 1\n    Hoo == 2 IN TRUE -+-> TRUE\n\
+             Foo == INSTANCE Given WITH c <- 7\nFoo == INSTANCE Given WITH c <- 1\n\
+             ASSUME Foo!Value = 7",
         ),
     ] {
         let (code, text) = check(name, body);

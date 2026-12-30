@@ -484,9 +484,7 @@ impl Parser {
                     self.advance();
                     for (name, _, span) in self.parse_recursive_declaration()? {
                         self.check_defined_once(&name, span)?;
-                        if self.written_names.declarations.contains_key(&name)
-                            && !self.left_let_open
-                        {
+                        if self.written_names.declarations.contains_key(&name) {
                             let shown = name_shown(&name);
                             let message = format!("multiple declarations of `{shown}`");
                             return Err(ParseError::new(message).with_span(span));
@@ -845,18 +843,16 @@ impl Parser {
     }
 
     /// Whether `definition` is an `INSTANCE` of the module that an earlier one of the same name
-    /// instances, with as many parameters. SANY warns about it and keeps the first one. After a
-    /// definition that left a `LET` open, the earlier one can belong to that `LET`.
+    /// instances, with as many parameters. SANY warns about it and keeps the first one.
     fn repeats_an_instance(&self, definition: &Definition) -> bool {
         let Definition::Instance(repeated) = definition else {
             return false;
         };
-        !self.left_let_open
-            && self.instances.iter().any(|instance| {
-                instance.alias == repeated.alias
-                    && instance.module_name == repeated.module_name
-                    && instance.params.len() == repeated.params.len()
-            })
+        self.instances.iter().any(|instance| {
+            instance.alias == repeated.alias
+                && instance.module_name == repeated.module_name
+                && instance.params.len() == repeated.params.len()
+        })
     }
 
     /// The error of a theorem or an assumption with the name of a definition of the module,
@@ -869,12 +865,9 @@ impl Parser {
     }
 
     /// The error of a definition of `name` when the module has defined or declared it, an
-    /// infix operator by the symbol it was first written with or by a synonym of it. After a
-    /// definition that did not parse and left a `LET` open, what looks like one of the module
-    /// can belong to it, so a second one is no error there and replaces the first.
+    /// infix operator by the symbol it was first written with or by a synonym of it.
     fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
         let first = match self.definition_sites.get(name) {
-            Some(_) if self.left_let_open => return Ok(()),
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
             None if self.variables.contains(name) => "declared as a variable".to_string(),
@@ -1489,7 +1482,7 @@ impl Parser {
             }
         };
         self.pos = name_pos + 1;
-        self.skip_failed_definition(self.column_of(name_span.start));
+        self.skip_failed_definition();
         definition
     }
 

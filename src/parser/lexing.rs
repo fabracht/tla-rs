@@ -68,9 +68,6 @@ fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
 pub struct Parser {
     pub(super) unclosed_module: Option<ParseError>,
     pub(super) first_definition_error: Option<ParseError>,
-    /// Whether a definition that did not parse was left with a `LET` open, so that what follows
-    /// can belong to it.
-    pub(super) left_let_open: bool,
     pub(super) tokens: Vec<Spanned<Token>>,
     pub(super) pos: usize,
     pub(super) definitions: BTreeMap<Arc<str>, Expr>,
@@ -317,7 +314,6 @@ impl Parser {
             random_constants: BTreeSet::new(),
             unclosed_module: lexer.unclosed_module().map(ParseError::from),
             first_definition_error: None,
-            left_let_open: false,
             tokens,
             pos: 0,
             source: Source::new("", input),
@@ -588,10 +584,9 @@ impl Parser {
     }
 
     /// Skips the rest of a definition that did not parse, from the token after its
-    /// name. While a `LET` the failed body opened is open, what starts right of
-    /// `column`, the failed definition's own, belongs to it; a unit at or left of it
-    /// ends the skip even then (a body whose `IN` is missing).
-    pub(super) fn skip_failed_definition(&mut self, column: u32) {
+    /// name. The definitions of a `LET` that has its `IN` belong to it; a `LET` without
+    /// one does not hide the units after it.
+    pub(super) fn skip_failed_definition(&mut self) {
         while !matches!(self.peek(), Token::EqEq | Token::Eof) {
             self.advance();
         }
@@ -599,20 +594,41 @@ impl Parser {
         if *self.peek() == Token::Instance {
             self.advance();
         }
-        let mut open_lets = 0usize;
-        loop {
-            let belongs_to_body =
-                open_lets > 0 && self.column_of(self.current_span().start) > column;
-            if *self.peek() == Token::Eof || (self.at_unit_start() && !belongs_to_body) {
-                self.left_let_open |= open_lets > 0;
-                return;
-            }
-            match self.advance() {
-                Token::Let => open_lets += 1,
-                Token::Def => open_lets = open_lets.saturating_sub(1),
-                _ => {}
+        while !self.at_unit_start() {
+            match self.end_of_let() {
+                Some(end) => self.pos = end,
+                None => {
+                    self.advance();
+                }
             }
         }
+    }
+
+    /// The position after the `IN` of the `LET` at the current position, when it has one before
+    /// a unit that no `LET` can hold.
+    fn end_of_let(&self) -> Option<usize> {
+        let mut open_lets = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.value {
+                Token::Let => open_lets += 1,
+                Token::Def => open_lets = open_lets.checked_sub(1)?,
+                Token::Eof
+                | Token::Module
+                | Token::Extends
+                | Token::Variables
+                | Token::Constants
+                | Token::Assume
+                | Token::Axiom
+                | Token::Theorem
+                | Token::Lemma
+                | Token::Local => return None,
+                _ => {}
+            }
+            if open_lets == 0 {
+                return (index > self.pos).then_some(index + 1);
+            }
+        }
+        None
     }
 
     /// A separator the top level skips between units.
