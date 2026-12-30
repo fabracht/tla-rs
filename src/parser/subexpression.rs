@@ -868,8 +868,8 @@ impl Parser {
     fn primary_end(&self, at: usize, end: usize) -> Result<usize> {
         let after = match self.token(at) {
             Token::Ident(name) if matches!(name.as_ref(), "WF_" | "SF_") => {
-                let subscript_end = self.primary_end(at + 1, end)?;
-                self.call_end(subscript_end, end)?
+                let open = self.fairness_action_start(at, end)?;
+                self.closing(open, end)? + 1
             }
             Token::Ident(name) if name.starts_with("WF_") || name.starts_with("SF_") => {
                 self.call_end(at + 1, end)?
@@ -910,6 +910,21 @@ impl Parser {
             true => Ok(after),
             false => Err(failed()),
         }
+    }
+
+    /// Where the `(A)` of `WF_ v(A)` at `at` opens, which after a name `v` looks like its
+    /// arguments.
+    fn fairness_action_start(&self, at: usize, end: usize) -> Result<usize> {
+        let after = self.primary_end(at + 1, end)?;
+        if after < end && *self.token(after) == Token::LParen {
+            return Ok(after);
+        }
+        (at + 2..after)
+            .find(|open| {
+                *self.token(*open) == Token::LParen
+                    && self.closing_bracket(*open) == Some(after - 1)
+            })
+            .ok_or_else(failed)
     }
 
     /// Past the arguments `(...)` at `at`, if there are any.
@@ -972,7 +987,7 @@ impl Parser {
             Token::Ident(name) if name.starts_with("WF_") || name.starts_with("SF_") => {
                 let (subscript, open) = match name.len() {
                     3 => {
-                        let open = self.primary_end(range.start + 1, range.end)?;
+                        let open = self.fairness_action_start(range.start, range.end)?;
                         (Operand::Tokens(Range::new(range.start + 1, open)), open)
                     }
                     _ => (

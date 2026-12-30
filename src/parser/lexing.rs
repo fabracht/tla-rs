@@ -77,6 +77,8 @@ pub struct Parser {
     /// Whether a module of the specification has a side effect, so that the uses of some
     /// definitions are left as names.
     pub(super) has_side_effect: bool,
+    /// `Nat` and `Int`, if the outermost module uses them as the sets of the standard modules.
+    pub(super) used_sets: Vec<&'static str>,
     /// Whether a module of the specification makes a random choice.
     pub(super) chooses_at_random: bool,
     /// The definitions of the module that are constants and make a random choice through what
@@ -285,6 +287,7 @@ impl Parser {
             &self.user_infix_ops,
             &self.extended_names,
         );
+        self.used_sets = super::standard_names::used_sets(&self.tokens, &self.nested_module_bounds);
     }
 
     /// Whether a use of `name` is that of a standard operator.
@@ -308,6 +311,7 @@ impl Parser {
         Ok(Self {
             selected_operators,
             own_standard_names: BTreeSet::new(),
+            used_sets: Vec::new(),
             extended_names: BTreeMap::new(),
             has_side_effect,
             chooses_at_random,
@@ -787,6 +791,7 @@ impl Parser {
             | Token::Lemma
             | Token::ProofStep
             | Token::By
+            | Token::Take
             | Token::New
             | Token::Prove
             | Token::Qed

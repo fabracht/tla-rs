@@ -4,7 +4,8 @@
 
 use std::process::Command;
 
-/// Every name that the lexer reads as a keyword.
+/// Every name that the lexer reads as a keyword, but `Nat` and `Int`, which these specifications
+/// import with the arithmetic.
 const NAMES: [&str; 32] = [
     "Cardinality",
     "IsFiniteSet",
@@ -39,6 +40,9 @@ const NAMES: [&str; 32] = [
     "BagCardinality",
     "CopiesIn",
 ];
+
+/// A behavior that needs no import.
+const STILL: &str = "Init == x = 0\nNext == x' = x\nSpec == Init /\\ [][Next]_x";
 
 const BEHAVIOR: &str = "Init == x = 0\nNext == x' = 1 - x\nSpec == Init /\\ [][Next]_x";
 
@@ -1214,6 +1218,229 @@ fn a_with_reaches_a_definition_around_every_way() {
     }
 }
 
+/// `Nat` and `Int` in an instanced module are the sets that this module imports, whatever the
+/// root has under the name (#778).
+#[test]
+fn an_instance_has_the_number_sets_it_imports() {
+    let user = "EXTENDS Integers\nCONSTANT c\nIn(n) == n \\in Nat /\\ -n \\in Int /\\ c \\in Nat";
+    for (name, root, cfg) in [
+        ("without", "", ""),
+        ("defined", "Nat == {3}\nInt == {3}\n", ""),
+        (
+            "declared",
+            "CONSTANTS Nat, Int\n",
+            "CONSTANTS Nat = {3} Int = {3}",
+        ),
+    ] {
+        for (kind, instance, call) in [
+            ("named", "I == INSTANCE User WITH c <- 5", "I!In(7)"),
+            ("given", "I(k) == INSTANCE User WITH c <- k", "I(5)!In(7)"),
+        ] {
+            let bound = "\\A Nat, Int \\in {{7}} : Nat = Int";
+            let bound = if root.is_empty() { bound } else { "TRUE" };
+            let root = format!("VARIABLE x\n{root}{instance}\n{STILL}\nInv == {call} /\\ {bound}");
+            let name = format!("sets_{name}_{kind}");
+            assert_module(
+                &name,
+                &[("User", user)],
+                &root,
+                &format!("{cfg}\nINVARIANT Inv"),
+                0,
+            );
+        }
+    }
+}
+
+/// A standard operator without parameters can be the subscript of an action or a fairness formula,
+/// and has the meaning there that it has elsewhere in the module.
+#[test]
+fn a_standard_operator_can_be_a_subscript() {
+    let through = [(
+        "User",
+        "EXTENDS Naturals\nD == [][FALSE]_Nat /\\ WF_Nat(TRUE)",
+    )];
+    for (name, modules, unit, cfg, code) in [
+        (
+            "action",
+            &[] as &[_],
+            "EXTENDS Naturals\nD == [][FALSE]_Nat",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "fairness",
+            &[],
+            "EXTENDS Integers\nD == WF_Int(TRUE) /\\ SF_Nat(TRUE)",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "bag",
+            &[],
+            "EXTENDS Bags\nD == [][FALSE]_EmptyBag /\\ WF_EmptyBag(TRUE)",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "through_instance",
+            &through,
+            "I == INSTANCE User\nD == I!D",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "own",
+            &[],
+            "VARIABLE y\nNat == y\nD == WF_Nat(y' = ~y)",
+            "PROPERTY D",
+            13,
+        ),
+        (
+            "replaced",
+            &[],
+            "EXTENDS Naturals\nFew == {1}\nD == [][FALSE]_Nat",
+            "PROPERTY D\nCONSTANT Nat <- Few",
+            0,
+        ),
+        (
+            "selected",
+            &[],
+            "EXTENDS Naturals, Bags\nE == WF_Nat(x' = 1)\nF == TRUE /\\ SF_EmptyBag((x' = 1))\n\
+             ASSUME 3 \\in E!1 /\\ F!2!1 = EmptyBag\nD == [][~E!2 /\\ ~F!2!2]_x",
+            "PROPERTY D",
+            0,
+        ),
+        (
+            "selected_after_space",
+            &[],
+            "EXTENDS Naturals\nPair(a) == <<a, x>>\nE == WF_ Pair(1)(x' = 1)\n\
+             G == WF_ x(x' = 1)\nD == [][~E!2 /\\ ~G!2]_x",
+            "PROPERTY D",
+            0,
+        ),
+        ("unimported", &[], "Unused == WF_Nat(TRUE)", "", 150),
+        (
+            "primed",
+            &[],
+            "EXTENDS Naturals\nD == WF_Nat'(TRUE)",
+            "PROPERTY D",
+            150,
+        ),
+        (
+            "applied",
+            &[],
+            "EXTENDS Bags\nD == [][FALSE]_EmptyBag[1]",
+            "PROPERTY D",
+            150,
+        ),
+        (
+            "field",
+            &[],
+            "EXTENDS Bags\nD == WF_EmptyBag.f(TRUE)",
+            "PROPERTY D",
+            150,
+        ),
+    ] {
+        let step = match unit.contains("VARIABLE y") {
+            true => {
+                "Init == x = 0 /\\ y = TRUE\nNext == UNCHANGED <<x, y>>\n\
+                 Spec == Init /\\ [][Next]_<<x, y>>"
+            }
+            false => STILL,
+        };
+        let root = format!("{unit}\nVARIABLE x\n{step}");
+        let name = format!("standard_subscript_{name}");
+        assert_module(&name, modules, &root, cfg, code);
+    }
+}
+
+/// The first module imported that has `Nat` gives it, and a constant `Nat` is not the set that a
+/// named instance of `Naturals` has (#868).
+#[test]
+fn the_natural_numbers_do_not_replace_an_own_meaning() {
+    let modules = [
+        ("Own", "Nat == {203}"),
+        ("Standard", "EXTENDS Naturals"),
+        ("Later", "EXTENDS Integers, Own\nIsSet == 5 \\in Nat"),
+    ];
+    for (name, root, cfg) in [
+        (
+            "first",
+            "INSTANCE Own\nINSTANCE Standard\nInv == 5 \\notin Nat",
+            "",
+        ),
+        (
+            "second",
+            "INSTANCE Standard\nINSTANCE Own\nInv == 5 \\in Nat",
+            "",
+        ),
+        (
+            "through_integers",
+            "EXTENDS Integers, Own\nInv == 5 \\in Nat",
+            "",
+        ),
+        (
+            "in_module",
+            "EXTENDS Later\nInv == IsSet /\\ 5 \\in Nat",
+            "",
+        ),
+        (
+            "constant",
+            "CONSTANT Nat\nN == INSTANCE Naturals\nInv == 5 \\notin Nat /\\ 5 \\in N!Nat",
+            "CONSTANT Nat = {703}",
+        ),
+    ] {
+        let (imports, root) = match root.split_once('\n') {
+            Some((imports, rest)) if imports.starts_with("EXTENDS") => (imports, rest),
+            _ => ("", root),
+        };
+        let root = format!("{imports}\nVARIABLE x\n{root}\n{STILL}");
+        let cfg = format!("{cfg}\nINVARIANT Inv");
+        assert_module(&format!("own_set_{name}"), &modules, &root, &cfg, 0);
+    }
+}
+
+/// `Nat` and `Int` are unknown without an import, also in a definition that nothing uses.
+#[test]
+fn the_number_sets_have_to_be_imported() {
+    for (name, imports, used, expected) in [
+        ("none", "", "Nat", 150),
+        ("naturals", "EXTENDS Naturals", "Int", 150),
+        ("sequences", "EXTENDS Sequences", "Nat", 150),
+        ("named", "N == INSTANCE Naturals", "Nat", 150),
+        ("integers", "EXTENDS Integers", "Nat", 0),
+        ("through", "INSTANCE Standard", "Nat", 0),
+        ("selected", "N == INSTANCE Naturals", "N!Nat", 0),
+        ("local", "EXTENDS Hiding", "Nat", 150),
+        (
+            "nested",
+            "EXTENDS Sequences\n---- MODULE Inner ----\nSet == Nat\n====",
+            "1",
+            150,
+        ),
+        (
+            "around_nested",
+            "EXTENDS Naturals\n---- MODULE Inner ----\nSet == Nat\n====",
+            "Nat",
+            0,
+        ),
+        (
+            "in_instance",
+            "EXTENDS Naturals\nI == INSTANCE Without",
+            "Nat",
+            150,
+        ),
+    ] {
+        let root = format!("{imports}\nVARIABLE x\nUnused == {used}\n{STILL}");
+        let modules = [
+            ("Standard", "EXTENDS Naturals"),
+            ("Without", "Set == Nat"),
+            ("Hiding", "LOCAL INSTANCE Naturals"),
+        ];
+        assert_module(&format!("imported_{name}"), &modules, &root, "", expected);
+    }
+}
+
 /// A module nested in one that the root extends has the names of the module around it as that one
 /// means them, whatever the root or a module between the two calls by the same name.
 #[test]
@@ -1253,5 +1480,95 @@ fn a_nested_module_keeps_the_meaning_around_when_the_root_differs() {
             format!("EXTENDS Integers, {extends}\nVARIABLE x\n{body}\nInv == {expected}");
         let name = format!("meaning_around_{name}");
         assert_exit(&name, &modules, &definitions, "INVARIANT Inv", 0);
+    }
+}
+
+/// A module can have `Nat` or `Int` from another module of the specification, whatever that one
+/// means by it, without importing the standard one.
+#[test]
+fn another_module_gives_the_name_of_a_number_set() {
+    let holder = "V == Nat = {2}";
+    for (name, given, holder, cfg) in [
+        (
+            "defined",
+            "Nat == {2}",
+            format!("EXTENDS Given\n{holder}"),
+            "",
+        ),
+        (
+            "instanced",
+            "Nat == {2}",
+            format!("LOCAL INSTANCE Given\n{holder}"),
+            "",
+        ),
+        (
+            "declared",
+            "CONSTANT Nat",
+            format!("EXTENDS Given\n{holder}"),
+            "CONSTANT Nat = {2}",
+        ),
+        (
+            "operator",
+            "Int(a) == a",
+            "EXTENDS Given\nV == Int(TRUE)".into(),
+            "",
+        ),
+        (
+            "theorem",
+            "THEOREM Nat == 1 = 1",
+            "EXTENDS Given\nV == Nat".into(),
+            "",
+        ),
+        (
+            "assumption",
+            "ASSUME Int == 1 = 1",
+            "EXTENDS Given\nV == Int".into(),
+            "",
+        ),
+    ] {
+        let root = format!("EXTENDS Holder\nVARIABLE x\n{STILL}\nInv == V");
+        let modules = [("Given", given), ("Holder", holder.as_str())];
+        let cfg = format!("{cfg}\nINVARIANT Inv");
+        assert_module(&format!("given_{name}"), &modules, &root, &cfg, 0);
+    }
+}
+
+/// A label, an assumption of a theorem and a step of a proof can use the name of a standard
+/// operator that the module does not import.
+#[test]
+fn a_label_or_an_assumed_name_needs_no_import() {
+    for (name, unit) in [
+        ("label", "D == Nat :: (1 = 1)\nInv == D!Nat /\\ D"),
+        (
+            "label_of_operator",
+            "D == Len :: (1 = 1)\nInv == D!Len /\\ D",
+        ),
+        (
+            "label_with_parameter",
+            "D == \\A i \\in {1} : Nat(i) :: i = 1\nInv == D!Nat(1)",
+        ),
+        (
+            "assumed",
+            "THEOREM ASSUME NEW Nat, NEW STATE Int PROVE Nat = Nat\nInv == TRUE",
+        ),
+        (
+            "taken",
+            "THEOREM TRUE\n<1>1. TAKE Nat, Int \\in {1}\n<1>q. QED OBVIOUS\nInv == TRUE",
+        ),
+        (
+            "taken_without_set",
+            "THEOREM TRUE\n<1>1. TAKE Nat, Int\n<1>q. QED OBVIOUS\nInv == TRUE",
+        ),
+        (
+            "assumed_kind",
+            "THEOREM ASSUME STATE Nat, ACTION Int PROVE TRUE\nInv == TRUE",
+        ),
+        (
+            "temporal_quantifiers",
+            "P == \\EE Nat : TRUE\nQ == \\AA Int : TRUE\nInv == TRUE",
+        ),
+    ] {
+        let root = format!("VARIABLE x\n{STILL}\n{unit}");
+        assert_module(&format!("unit_{name}"), &[], &root, "INVARIANT Inv", 0);
     }
 }

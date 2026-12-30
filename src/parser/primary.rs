@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value};
-use crate::lexer::Token;
+use crate::lexer::{Token, builtin_operator};
 use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
@@ -271,7 +271,7 @@ impl Parser {
                 let named: Arc<str> = name[3..].into();
                 self.advance();
                 let subscript = match named.as_ref() {
-                    "" => self.parse_subscript()?,
+                    "" => self.parse_subscript(true)?,
                     "TRUE" => Expr::Lit(Value::Bool(true)),
                     "FALSE" => Expr::Lit(Value::Bool(false)),
                     _ => self.qualified_subscript(named, true)?,
@@ -936,7 +936,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(self.box_action_step(first, subscript));
             }
             return Ok(first);
@@ -1031,11 +1031,19 @@ impl Parser {
         Expr::Or(Box::new(action), Box::new(unchanged))
     }
 
-    pub(super) fn parse_subscript(&mut self) -> Result<Expr> {
+    pub(super) fn parse_subscript(&mut self, is_fairness: bool) -> Result<Expr> {
         match self.peek() {
             Token::Ident(_) => {
                 let name = self.expect_ident()?;
-                self.qualified_subscript(name, false)
+                self.qualified_subscript(name, is_fairness)
+            }
+            token if builtin_operator(token).is_some_and(|(_, arity)| arity == 0) => {
+                match self.peek_n(1) {
+                    Token::Prime | Token::LBracket | Token::Dot => Err(ParseError::new(
+                        "a subscript that is more than a name needs parentheses",
+                    )),
+                    _ => self.parse_unary(),
+                }
             }
             _ => self.parse_primary(),
         }
@@ -1084,7 +1092,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(Expr::DiamondAction(
                     Box::new(Expr::TupleLit(vec![])),
                     Box::new(subscript),
@@ -1098,7 +1106,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(Expr::DiamondAction(Box::new(first), Box::new(subscript)));
             }
             return Ok(Expr::TupleLit(vec![first]));
@@ -1112,7 +1120,7 @@ impl Parser {
         self.expect(Token::RAngle)?;
         if *self.peek() == Token::Underscore {
             self.advance();
-            let subscript = self.parse_subscript()?;
+            let subscript = self.parse_subscript(false)?;
             return Ok(Expr::DiamondAction(
                 Box::new(Expr::TupleLit(elems)),
                 Box::new(subscript),

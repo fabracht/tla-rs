@@ -798,6 +798,14 @@ pub struct InstanceDecl {
     pub site: (usize, usize),
 }
 
+impl InstanceDecl {
+    /// Whether the module writes the instance, and does not have it for what a module it imports
+    /// needs.
+    pub(crate) fn is_written(&self) -> bool {
+        self.site != (0, 0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FairnessConstraint {
     Weak(Expr, Expr),
@@ -1002,6 +1010,15 @@ pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
     format!("!{name}").into()
 }
 
+/// The ending of a [`used_set_key`].
+pub(crate) const USED_SET_ENDING: &str = "(set)";
+
+/// The key in [`Spec::infix_symbols`] of `Nat` or `Int`, which the module uses as the set of a
+/// standard module and not through an instance.
+pub(crate) fn used_set_key(name: &str) -> Arc<str> {
+    format!("{name}{USED_SET_ENDING}").into()
+}
+
 /// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
 /// two named instances of a module choose apart from one another, as in TLC.
 pub(crate) const INSTANCE_NAME: &str = "$instance";
@@ -1176,7 +1193,8 @@ pub struct Spec {
     /// modules around it import too. The constants of other modules that it was parsed as using
     /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
     /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`], the definitions of the module named by a
-    /// [`random_constant_key`] and the operators named by a [`selected_operator_key`].
+    /// [`random_constant_key`], the operators named by a [`selected_operator_key`] and the sets
+    /// named by a [`used_set_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1343,6 +1361,11 @@ impl Spec {
     /// Whether the module applies the standard operator `name` through an instance.
     pub(crate) fn selects_operator(&self, name: &str) -> bool {
         self.infix_symbols.contains(&selected_operator_key(name))
+    }
+
+    /// Whether the module uses `name`, `Nat` or `Int`, as the set of a standard module.
+    pub(crate) fn uses_set(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&used_set_key(name))
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ast::{Expr, Quantifier, Value};
+use crate::ast::{Expr, IntDomain, Quantifier, Value};
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 use crate::lexer::Token;
 use crate::standard_operators::standard_application;
@@ -470,7 +470,7 @@ impl Parser {
         Ok(apply(Box::new(operand)))
     }
 
-    fn parse_unary(&mut self) -> Result<Expr> {
+    pub(super) fn parse_unary(&mut self) -> Result<Expr> {
         if let Some((name, arity)) = crate::lexer::builtin_operator(self.peek())
             && self.overrides_here(name)
         {
@@ -695,6 +695,14 @@ impl Parser {
                 self.advance();
                 self.parse_postfix_ops(Expr::EmptyBag)
             }
+            Token::Nat => {
+                self.advance();
+                self.parse_postfix_ops(Expr::Lit(Value::IntSet(IntDomain::Nat)))
+            }
+            Token::Integers => {
+                self.advance();
+                self.parse_postfix_ops(Expr::Lit(Value::IntSet(IntDomain::Int)))
+            }
             Token::BagUnion => {
                 self.advance();
                 self.expect(Token::LParen)?;
@@ -799,7 +807,7 @@ impl Parser {
                     let action = self.parse_expr()?;
                     self.expect(Token::RBracket)?;
                     self.expect(Token::Underscore)?;
-                    let subscript = self.parse_subscript()?;
+                    let subscript = self.parse_subscript(false)?;
                     return Ok(Expr::BoxAction(Box::new(action), Box::new(subscript)));
                 }
                 if let Some(box_action) = self.parse_parenthesized_box_action() {
@@ -847,7 +855,7 @@ impl Parser {
         let action = self.parse_expr()?;
         self.expect(Token::RBracket)?;
         self.expect(Token::Underscore)?;
-        let subscript = self.parse_subscript()?;
+        let subscript = self.parse_subscript(false)?;
         for _ in 0..opened {
             self.expect(Token::RParen)?;
         }

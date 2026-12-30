@@ -16,7 +16,7 @@ pub(crate) use self::spec::sany_argument_count;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::{Expr, IntDomain, Spec, Value};
+use crate::ast::{Expr, Spec};
 use crate::span::Spanned;
 
 pub(crate) type Result<T> = std::result::Result<T, ParseError>;
@@ -99,12 +99,9 @@ pub fn module_name(input: &str) -> Option<Arc<str>> {
 }
 
 /// The argument count of a built-in operator a cfg may substitute: a keyword of the
-/// standard modules, or `Nat` and `Int`.
+/// standard modules.
 pub fn builtin_arity(name: &str) -> Option<usize> {
-    match name {
-        "Nat" | "Int" => Some(0),
-        _ => crate::lexer::builtin_operator_arity(name),
-    }
+    crate::lexer::builtin_operator_arity(name)
 }
 
 /// The operator `name` of a standard module, one that [`builtin_arity`] knows, as a definition.
@@ -112,10 +109,8 @@ pub(crate) fn builtin_definition(name: &str) -> Option<(Vec<Arc<str>>, Expr)> {
     let written: Vec<Arc<str>> = (1..=builtin_arity(name)?)
         .map(|argument| format!("argument{argument}").into())
         .collect();
-    let body = match (name, written.as_slice()) {
-        ("Nat", _) => Expr::Lit(Value::IntSet(IntDomain::Nat)),
-        ("Int", _) => Expr::Lit(Value::IntSet(IntDomain::Int)),
-        (_, []) => parse_expr(name).ok()?,
+    let body = match written.as_slice() {
+        [] => parse_expr(name).ok()?,
         _ => parse_expr(&format!("{name}({})", written.join(", "))).ok()?,
     };
     let params: Vec<Arc<str>> = written
@@ -241,6 +236,8 @@ fn parse_as_written(
             parser.selected_operators.insert(name.into());
         } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
             parser.random_constants.insert(name.into());
+        } else if symbol.ends_with(crate::ast::USED_SET_ENDING) {
+            continue;
         } else if let Some(candidate) = symbol.strip_suffix("(?)") {
             parser.imported_candidates.insert(candidate.into());
         } else if let Some(constant) = symbol.strip_suffix("()") {
