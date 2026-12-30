@@ -582,6 +582,9 @@ impl Parser {
                             "`{name}` is an instance of this module already; the first one counts"
                         );
                         self.warnings.push(Spanned::new(message, name_span));
+                        if let Definition::Instance(repeated) = definition {
+                            self.written_names.repeated.push(repeated);
+                        }
                         continue;
                     }
                     self.check_defined_once(defined, name_span)?;

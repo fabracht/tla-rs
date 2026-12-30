@@ -1118,6 +1118,8 @@ pub struct WrittenNames {
     /// The operator in whose definition the `INSTANCE` at each [`InstanceDecl::site`] is
     /// written. It is not defined there yet, unlike a function.
     pub within: BTreeMap<(usize, usize), Arc<str>>,
+    /// The instances left out because the module has one of the same module under the name.
+    pub repeated: Vec<InstanceDecl>,
 }
 
 /// Where a nested module is written, and what it sees there.
