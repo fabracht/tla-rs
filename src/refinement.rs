@@ -11,11 +11,12 @@
 //! leave the abstract image unchanged (a stutter step the abstract spec cannot
 //! observe).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, after_step_from, eval, has_name, resolved_instance_def_names,
+    Definitions, EvalError, after_step_from, eval, free_names, resolved_instance_def_names,
     resolved_instance_vars,
 };
 use crate::intern::primed_name;
@@ -35,31 +36,52 @@ fn is_next_name(name: &str) -> bool {
 }
 
 /// The variables whose values an abstract `module` with these `definitions` observes: its own,
-/// and of those that a module around it declares the ones that its `Init` or `Next` can read. A
-/// name from around the module whose definition is not known here can read any of them.
-pub(crate) fn observed_variables(module: &Spec, definitions: &Definitions) -> Vec<Arc<str>> {
+/// and of those that a module around it declares the ones that its `Init` or `Next` uses. All of
+/// them if these use a name that is not known here, or a constant for which `given`, the `WITH`
+/// of the instance, does not have an expression without names.
+pub(crate) fn observed_variables(
+    module: &Spec,
+    definitions: &Definitions,
+    given: &[(Arc<str>, Expr)],
+) -> Vec<Arc<str>> {
     let Some(scope) = &module.nested else {
         return module.vars.clone();
     };
-    let is_unknown = |name: &Arc<str>| {
-        scope.captured.contains(name)
-            && !module.vars.contains(name)
-            && !definitions.contains_key(name)
-    };
-    let can_read = |var: &Arc<str>| {
-        definitions
+    let is_around = |name: &Arc<str>| scope.captured.contains(name);
+    let used = names_used(definitions, |name| is_init_name(name) || is_next_name(name));
+    let is_fixed = |constant: &Arc<str>| {
+        given
             .iter()
-            .filter(|(name, _)| is_init_name(name) || is_next_name(name))
-            .any(|(_, (_, body))| {
-                has_name(body, &|name| name == var || is_unknown(name), definitions)
-            })
+            .any(|(target, value)| target == constant && free_names(value, &[]).is_empty())
     };
+    let is_known = |name: &Arc<str>| {
+        definitions.contains_key(name)
+            || module.vars.contains(name)
+            || (module.constants.contains(name) && !is_around(name) && is_fixed(name))
+    };
+    let all_known = used.iter().all(is_known);
     module
         .vars
         .iter()
-        .filter(|var| !scope.captured.contains(*var) || can_read(var))
+        .filter(|var| !is_around(var) || !all_known || used.contains(*var))
         .cloned()
         .collect()
+}
+
+/// The names that the definitions for which `is_start` holds use, directly or through other
+/// `definitions`.
+fn names_used(definitions: &Definitions, is_start: impl Fn(&str) -> bool) -> BTreeSet<Arc<str>> {
+    let starts = definitions.keys().filter(|name| is_start(name));
+    let mut pending: Vec<Arc<str>> = starts.cloned().collect();
+    let mut used = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if used.insert(name.clone())
+            && let Some((params, body)) = definitions.get(&name)
+        {
+            pending.extend(free_names(body, params));
+        }
+    }
+    used
 }
 
 /// Pick the abstract module's `Init`/`Next` operator: prefer the exact canonical

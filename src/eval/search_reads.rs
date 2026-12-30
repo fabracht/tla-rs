@@ -310,6 +310,22 @@ pub(crate) fn calls_instance(
     })
 }
 
+/// The names that `expr` uses and that neither it nor one of `params` binds, instances among them.
+pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>> {
+    let mut search = Search {
+        is_sought: &|_| false,
+        is_left_out: &|_| false,
+        pending: Vec::new(),
+        in_constant: false,
+    };
+    search.finds(expr, &mut params.to_vec());
+    search
+        .pending
+        .into_iter()
+        .map(|used| used.instance.unwrap_or(used.name))
+        .collect()
+}
+
 fn reads_search_itself(expr: &Expr) -> bool {
     matches!(
         expr,

@@ -91,7 +91,7 @@ pub(crate) use self::ast_utils::uses_name;
 pub(crate) use self::ast_utils::{
     binder_names, called_operator, calls_itself, contains_enabled, contains_free_prime_ref,
     contains_prime_ref, defines_temporal, depends_on_path, evaluation_is_observable, expr_contains,
-    expr_references, for_each_part, format_expr_brief, has_name, hides_temporal_operator,
+    expr_references, for_each_part, format_expr_brief, hides_temporal_operator,
     highest_level_inside, holds_prime, instance_reads, is_above_constant_level,
     is_seen_to_read_variables, let_definition, let_instance_reads, mentions, mentions_enabled,
     names_in, names_let_instance, names_of, parameterized_let_op, primes_parameter,
@@ -119,7 +119,7 @@ pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    ReadRegisters, calls_instance, is_changing, is_random_constant, reads_search_data,
+    ReadRegisters, calls_instance, free_names, is_changing, is_random_constant, reads_search_data,
     uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_itself_within_step,
     varies_within_step,
 };

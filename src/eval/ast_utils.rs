@@ -1910,38 +1910,6 @@ pub(crate) fn reads_variables(expr: &Expr, vars: &[Arc<str>], defs: &Definitions
     refers_to_state(expr, defs, &|e| reads_state_itself(e, vars, false))
 }
 
-/// Whether a name for which `is_sought` holds occurs in `expr` or in a definition it uses, also
-/// in one that `UNCHANGED` names. A call to an unknown operator counts as an occurrence.
-pub(crate) fn has_name(
-    expr: &Expr,
-    is_sought: &dyn Fn(&Arc<str>) -> bool,
-    defs: &Definitions,
-) -> bool {
-    let unchanged: RefCell<BTreeSet<Arc<str>>> = RefCell::default();
-    let occurs = |expr: &Expr| {
-        refers_to_state(expr, defs, &|part| match part {
-            Expr::Var(name) | Expr::Prime(name) | Expr::FnCall(name, _) => is_sought(name),
-            Expr::Unchanged(names) => {
-                unchanged.borrow_mut().extend(names.iter().cloned());
-                names.iter().any(is_sought)
-            }
-            _ => false,
-        })
-    };
-    let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
-    let mut found = occurs(expr);
-    loop {
-        let next = unchanged.borrow_mut().pop_first();
-        match next {
-            Some(name) if !found && seen.insert(name.clone()) => {
-                found = defs.get(&name).is_some_and(|(_, body)| occurs(body));
-            }
-            Some(_) => {}
-            None => return found,
-        }
-    }
-}
-
 /// [`reads_variables`], where a call to an unknown operator, such as one of an instance
 /// with parameters, is not counted.
 pub(crate) fn is_seen_to_read_variables(
