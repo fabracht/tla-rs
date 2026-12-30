@@ -363,7 +363,9 @@ impl Parser {
                     self.advance();
                     for (name, _, span) in self.parse_recursive_declaration()? {
                         self.check_defined_once(&name, span)?;
-                        if self.written_names.declarations.contains_key(&name) {
+                        if self.written_names.declarations.contains_key(&name)
+                            && !self.left_let_open
+                        {
                             let shown = name_shown(&name);
                             let message = format!("multiple declarations of `{shown}`");
                             return Err(ParseError::new(message).with_span(span));
@@ -450,9 +452,15 @@ impl Parser {
                         ))
                         .with_span(name_span));
                     }
-                    if !self.repeats_an_instance(&definition) {
-                        self.check_defined_once(defined, name_span)?;
+                    if self.repeats_an_instance(&definition) {
+                        self.instances.truncate(declared);
+                        let message = format!(
+                            "`{name}` is an instance of this module already; the first one counts"
+                        );
+                        self.warnings.push(Spanned::new(message, name_span));
+                        continue;
                     }
+                    self.check_defined_once(defined, name_span)?;
                     self.definition_sites
                         .insert(defined.clone(), self.source.line_char_col(name_span.start));
                     self.slash_defined |= Self::is_slash(defined);
@@ -711,7 +719,7 @@ impl Parser {
     }
 
     /// Whether `definition` is an `INSTANCE` of the module that an earlier one of the same name
-    /// instances, both without parameters and a `WITH`, which SANY accepts.
+    /// instances, with as many parameters. SANY warns about it and keeps the first one.
     fn repeats_an_instance(&self, definition: &Definition) -> bool {
         let Definition::Instance(repeated) = definition else {
             return false;
@@ -719,9 +727,7 @@ impl Parser {
         self.instances.iter().any(|instance| {
             instance.alias == repeated.alias
                 && instance.module_name == repeated.module_name
-                && [instance, repeated]
-                    .iter()
-                    .all(|instance| instance.params.is_empty() && instance.substitutions.is_empty())
+                && instance.params.len() == repeated.params.len()
         })
     }
 
@@ -736,15 +742,17 @@ impl Parser {
 
     /// The error of a definition of `name` when the module has defined or declared it, an
     /// infix operator by the symbol it was first written with or by a synonym of it. After a
-    /// definition that did not parse, what looks like one of the module can belong to a `LET`
-    /// of the failed one, so a second one is no error there and replaces the first.
+    /// definition that did not parse and left a `LET` open, what looks like one of the module
+    /// can belong to it, so a second one is no error there and replaces the first.
     fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
         let first = match self.definition_sites.get(name) {
-            Some(_) if self.first_definition_error.is_some() => return Ok(()),
+            Some(_) if self.left_let_open => return Ok(()),
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
             None if self.variables.contains(name) => "declared as a variable".to_string(),
-            None if self.theorem_names.contains(name) => "the name of a theorem".to_string(),
+            None if self.theorem_names.contains(name) => {
+                "the name of a theorem or an assumption".to_string()
+            }
             None => return Ok(()),
         };
         let shown = name_shown(name);

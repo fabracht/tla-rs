@@ -200,7 +200,7 @@ As in TLC, `Len`, `\o`, `SubSeq` and `Tail` also accept a string, whose elements
 ### Module Structure
 | Keyword | Description |
 |---------|-------------|
-| `MODULE` | Module declaration. A name defined or declared twice in it is an error, as in SANY, except for these, which SANY refuses and tla-rs accepts: an own definition with the name of an extended one, or of one that an earlier unnamed `INSTANCE` brings; two assumptions of one name; and a `LET`, parameter or bound name that repeats a name of the module |
+| `MODULE` | Module declaration. A name defined twice in it is an error, as in SANY, and so is a definition with the name of a constant or variable of the module. As in SANY, a named `INSTANCE` can be repeated for the same module with as many parameters, with a warning; the first one counts. For another module it is an error here, where SANY warns and joins the two: TLA+ does not let a name be defined twice. tla-rs accepts some repeats that SANY refuses: an own definition with the name of an extended one, or of one that an earlier unnamed `INSTANCE` brings; two assumptions of one name; a `CONSTANT` or `VARIABLE` with the name of an earlier theorem or `RECURSIVE` operator, and an assumption with that of a constant; a declaration, theorem or instance in a nested module with a name of the module around it; and a `LET`, parameter or bound name, or a definition in a proof, that repeats a name of the module |
 | `EXTENDS` | Import module |
 | `VARIABLE(S)` | State variables |
 | `CONSTANT(S)` | Constants |

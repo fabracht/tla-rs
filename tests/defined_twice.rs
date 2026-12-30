@@ -18,6 +18,8 @@ fn check(name: &str, body: &str) -> (Option<i32>, String) {
     std::fs::write(dir.join("Root.tla"), root).unwrap();
     let other = "---- MODULE Other ----\nCONSTANT c\nValue == 9\n====\n";
     std::fs::write(dir.join("Other.tla"), other).unwrap();
+    let given = "---- MODULE Given ----\nCONSTANT c\nValue == c\n====\n";
+    std::fs::write(dir.join("Given.tla"), given).unwrap();
     let plain = "---- MODULE Plain ----\nValue == 9\n====\n";
     std::fs::write(dir.join("Plain.tla"), plain).unwrap();
     std::fs::write(dir.join("Root.cfg"), "INIT Init\nNEXT Next\n").unwrap();
@@ -44,8 +46,8 @@ fn a_second_definition_is_refused() {
         ("instance_first", "Foo == INSTANCE Plain\nFoo == 1"),
         ("instance_later", "Foo == 1\nFoo == INSTANCE Plain"),
         (
-            "instance_with",
-            "Foo == INSTANCE Other WITH c <- 1\nFoo == INSTANCE Other WITH c <- 2",
+            "instance_of_another",
+            "Foo == INSTANCE Other WITH c <- 1\nFoo == INSTANCE Plain",
         ),
         (
             "instance_arity",
@@ -55,6 +57,10 @@ fn a_second_definition_is_refused() {
         ("theorem_later", "Foo == 1\nTHEOREM Foo == TRUE"),
         ("lemma", "Foo == 1\nLEMMA Foo == TRUE"),
         ("assumption", "ASSUME Foo == TRUE\nFoo == 1"),
+        (
+            "after_unparsed",
+            "Unused == TRUE -+-> TRUE\nFoo == 1\nFoo == 2",
+        ),
         ("variable", "x == 1"),
         ("constant_later", "Foo == 1\nCONSTANT Foo"),
         ("variable_later", "Foo == 1\nVARIABLE Foo"),
@@ -95,7 +101,8 @@ fn a_second_declaration_of_a_recursive_operator_or_a_nested_module_is_refused() 
     }
 }
 
-/// What SANY accepts: the definition of a `RECURSIVE` operator, the same `INSTANCE` again, two
+/// What SANY accepts: the definition of a `RECURSIVE` operator, an `INSTANCE` of the same module
+/// again, of which the first counts, what a proof or the `LET` of a theorem defines, two
 /// theorems of one name, and a name of its own in each nested module.
 #[test]
 fn a_name_that_sany_accepts_again_is_accepted() {
@@ -104,6 +111,32 @@ fn a_name_that_sany_accepts_again_is_accepted() {
         (
             "same_instance",
             "Foo == INSTANCE Plain\nFoo == INSTANCE Plain\nASSUME Foo!Value = 9",
+        ),
+        (
+            "instance_with",
+            "Foo == INSTANCE Given WITH c <- 1\nFoo == INSTANCE Given WITH c <- 2\n\
+             ASSUME Foo!Value = 1",
+        ),
+        (
+            "instance_with_parameters",
+            "Foo(k) == INSTANCE Given WITH c <- k\nFoo(j) == INSTANCE Given WITH c <- j + 1\n\
+             ASSUME Foo(3)!Value = 3",
+        ),
+        (
+            "theorem_recursive",
+            "THEOREM LET RECURSIVE Foo(_) Foo(n) == 1 IN Foo(1) = 1\n\
+             THEOREM LET RECURSIVE Foo(_) Foo(n) == 1 IN Foo(1) = 1\nRECURSIVE Foo(_)\nFoo(n) == n",
+        ),
+        (
+            "proof_recursive",
+            "THEOREM TRUE\n<1>1. LET RECURSIVE Foo(_) Foo(n) == 1 IN Foo(1) = 1 OBVIOUS\n\
+             <1> DEFINE k == LET RECURSIVE Foo(_) Foo(n) == 1 IN Foo(1)\n<1> QED OBVIOUS\n\
+             Foo(n) == n",
+        ),
+        (
+            "proof_definitions",
+            "THEOREM TRUE\n<1> P == 1\n    Foo(a) == a\n<1> QED OBVIOUS\nFoo(b) == 3\n\
+             ASSUME Foo(1) = 3",
         ),
         ("two_theorems", "THEOREM Foo == TRUE\nTHEOREM Foo == TRUE"),
         ("instance_after", "Value == 9\nINSTANCE Plain"),
