@@ -91,6 +91,19 @@ impl Parser {
         Ok(())
     }
 
+    /// The `MODULE` in the header of the nested module that opens at the next bound.
+    fn next_module_header(&self) -> Span {
+        let after = match self.nested_module_bounds.get(self.passed_module_bounds) {
+            Some(NestedModuleBound::Open(_, after)) => *after as usize,
+            _ => return self.current_span(),
+        };
+        let keyword = "MODULE";
+        let before = self.source.text().get(..after).unwrap_or_default();
+        before.rfind(keyword).map_or(self.current_span(), |start| {
+            Span::new(start as u32, (start + keyword.len()) as u32)
+        })
+    }
+
     /// Parses the module `name` that opens at the next bound, seeing what is
     /// declared before it, and leaves out of this module what it declares.
     fn parse_nested_module(&mut self, name: Arc<str>) -> Result<()> {
@@ -101,10 +114,8 @@ impl Parser {
             .with_span(self.current_span()));
         }
         if self.nested_modules.contains_key(&name) {
-            return Err(
-                ParseError::new(format!("multiple definitions of the module `{name}`"))
-                    .with_span(self.current_span()),
-            );
+            let message = format!("multiple definitions of the module `{name}`");
+            return Err(ParseError::new(message).with_span(self.next_module_header()));
         }
         let first = self.passed_module_bounds + 1;
         let mut depth = 1usize;
@@ -354,6 +365,7 @@ impl Parser {
                                 self.instances.truncate(declared);
                                 self.warnings.truncate(warnings);
                                 self.integer_slash = integer_slash;
+                                self.unread_theorems.insert(name);
                             }
                         }
                     }
@@ -443,9 +455,7 @@ impl Parser {
                         Definition::Infix { symbol, .. } => symbol,
                         _ => &name,
                     };
-                    if self.enclosing.definitions.contains(defined)
-                        && !self.enclosing.theorem_names.contains(defined)
-                    {
+                    if self.enclosing.definitions.contains(defined) {
                         return Err(ParseError::new(format!(
                             "multiple definitions of `{}`: a module around this one defines it",
                             name_shown(defined)
@@ -719,16 +729,18 @@ impl Parser {
     }
 
     /// Whether `definition` is an `INSTANCE` of the module that an earlier one of the same name
-    /// instances, with as many parameters. SANY warns about it and keeps the first one.
+    /// instances, with as many parameters. SANY warns about it and keeps the first one. After a
+    /// definition that left a `LET` open, the earlier one can belong to that `LET`.
     fn repeats_an_instance(&self, definition: &Definition) -> bool {
         let Definition::Instance(repeated) = definition else {
             return false;
         };
-        self.instances.iter().any(|instance| {
-            instance.alias == repeated.alias
-                && instance.module_name == repeated.module_name
-                && instance.params.len() == repeated.params.len()
-        })
+        !self.left_let_open
+            && self.instances.iter().any(|instance| {
+                instance.alias == repeated.alias
+                    && instance.module_name == repeated.module_name
+                    && instance.params.len() == repeated.params.len()
+            })
     }
 
     /// The error of a theorem or an assumption with the name of a definition of the module,
@@ -750,7 +762,7 @@ impl Parser {
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
             None if self.variables.contains(name) => "declared as a variable".to_string(),
-            None if self.theorem_names.contains(name) => {
+            None if self.theorem_names.contains(name) || self.unread_theorems.contains(name) => {
                 "the name of a theorem or an assumption".to_string()
             }
             None => return Ok(()),

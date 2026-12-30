@@ -55,6 +55,10 @@ fn a_second_definition_is_refused() {
         ),
         ("theorem_first", "THEOREM Foo == TRUE\nFoo == 1"),
         ("theorem_later", "Foo == 1\nTHEOREM Foo == TRUE"),
+        (
+            "assume_prove",
+            "THEOREM Foo == ASSUME NEW a PROVE a = a\nFoo == 1",
+        ),
         ("lemma", "Foo == 1\nLEMMA Foo == TRUE"),
         ("assumption", "ASSUME Foo == TRUE\nFoo == 1"),
         (
@@ -101,6 +105,14 @@ fn a_second_declaration_of_a_recursive_operator_or_a_nested_module_is_refused() 
     }
 }
 
+#[test]
+fn a_nested_module_defined_twice_is_reported_at_its_header() {
+    let body = "---- MODULE Inner ----\n====\n---- MODULE Inner ----\n====\nFoo == 1";
+    let (code, text) = check("nested_header", body);
+    assert_eq!(code, Some(REFUSED), "{text}");
+    assert!(text.contains("Root.tla:6:6"), "{text}");
+}
+
 /// What SANY accepts: the definition of a `RECURSIVE` operator, an `INSTANCE` of the same module
 /// again, of which the first counts, what a proof or the `LET` of a theorem defines, two
 /// theorems of one name, and a name of its own in each nested module.
@@ -145,6 +157,11 @@ fn a_name_that_sany_accepts_again_is_accepted() {
             "---- MODULE Inner ----\nFoo == 1\n====\nFoo == 2\nASSUME Foo = 2",
         ),
         ("own_name", "Root == 1"),
+        (
+            "instance_after_open_let",
+            "LOCAL Bar ==\n  LET Foo == INSTANCE Given WITH c <- 1\n      J == 1 IN TRUE -+-> TRUE\n\
+             Foo == INSTANCE Given WITH c <- 7\nASSUME Foo!Value = 7",
+        ),
     ] {
         let (code, text) = check(name, body);
         assert_eq!(code, Some(ACCEPTED), "{name}: {text}");

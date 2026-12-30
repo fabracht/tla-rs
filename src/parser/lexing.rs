@@ -162,6 +162,8 @@ pub struct Parser {
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
     pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
+    /// The names of the theorems whose statement did not parse, as `ASSUME ... PROVE` does not.
+    pub(super) unread_theorems: BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header, with the path to it when it is
     /// nested in another ([`Spec::nested`]).
     pub(super) module_name: Option<Arc<str>>,
@@ -349,6 +351,7 @@ impl Parser {
             constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
+            unread_theorems: BTreeSet::new(),
             module_name: super::module_name(input),
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
