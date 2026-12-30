@@ -289,10 +289,23 @@ fn an_argument_is_a_step_until_every_variable_has_a_value() {
             1,
         ),
         ("after_recursive", "x' = 1 /\\ Again(p, 3)", "Op(Tick)", 1),
+        (
+            "handed_on",
+            "Last(p, 2) /\\ p",
+            "Op(Tick) /\\ x' = TLCGet(1)",
+            2,
+        ),
+        (
+            "enabled",
+            "x' = 5 /\\ p /\\ p",
+            "ENABLED Op(Tick) /\\ x' = 1",
+            2,
+        ),
     ] {
         let body = format!(
             "VARIABLE x\nTick == TLCSet(1, TLCGet(1) + 1)\nRECURSIVE Again(_, _)\n\
-             Again(q, n) == IF n = 0 THEN TRUE ELSE q /\\ Again(q, n - 1)\nOp(p) == {op}\n\
+             Again(q, n) == IF n = 0 THEN TRUE ELSE q /\\ Again(q, n - 1)\nRECURSIVE Last(_, _)\n\
+             Last(q, n) == IF n > 0 THEN Last(q, n - 1) ELSE q\nOp(p) == {op}\n\
              Init == x = 0 /\\ TLCSet(1, 0)\nNext == x = 0 /\\ {next}\n\
              Runs == x = 0 \\/ TLCGet(1) = {largest}"
         );
@@ -303,15 +316,47 @@ fn an_argument_is_a_step_until_every_variable_has_a_value() {
     }
 }
 
+/// A random argument that is a step inside a disjunction, a quantifier or a call is chosen again
+/// at the next use, as in TLC, also when nothing in the action has a side effect.
+#[test]
+fn a_random_step_is_chosen_again_at_the_next_use() {
+    for (name, step) in [
+        ("disjunct", "(p \\/ FALSE)"),
+        ("twice", "(p \\/ p)"),
+        ("some", "\\E j \\in {1} : p"),
+        ("every", "\\A j \\in {1} : p"),
+        ("branch", "(IF x = 0 THEN p ELSE FALSE)"),
+        ("call", "Same(p)"),
+    ] {
+        let body = format!(
+            "VARIABLE x\nSame(q) == q\nOp(p) == {step} /\\ x' = IF p THEN 1 ELSE 2\nInit == x = 0\n\
+             Next == x = 0 /\\ \\E i \\in 1..60 : Op(RandomElement(BOOLEAN))\nOne == x # 2"
+        );
+        let (code, text) = run(&format!("again_{name}"), "walker", &body, "INVARIANT One");
+        assert_eq!(code, Some(INVARIANT_VIOLATED), "{name}: {text}");
+    }
+}
+
 /// A random argument in the disjuncts of a condition does not multiply the work.
 #[test]
 fn an_argument_in_many_disjunctions_is_one_value() {
-    let body = "VARIABLE x\nGo(p) == x' = x + 1 /\\ \\A i \\in 1..40 : (p \\/ i > 0)\n\
-                Init == x = 0\nNext == x < 2 /\\ Go(RandomElement({TRUE}))";
-    for engine in ENGINES {
-        let (code, text) = run("disjunctions", engine, body, "");
-        assert_eq!(code, Some(HOLDS), "{engine}: {text}");
-        assert!(text.contains("3 distinct states"), "{engine}: {text}");
+    let conditions = "\\A i \\in 1..40 : (p \\/ i > 0)";
+    for (name, steps) in [
+        ("after", format!("x' = x + 1 /\\ {conditions}")),
+        ("before", format!("{conditions} /\\ x' = x + 1")),
+    ] {
+        let body = format!(
+            "VARIABLE x\nGo(p) == {steps}\nInit == x = 0\n\
+             Next == x < 2 /\\ Go(RandomElement({{TRUE}}))"
+        );
+        for engine in ENGINES {
+            let (code, text) = run(&format!("disjunctions_{name}"), engine, &body, "");
+            assert_eq!(code, Some(HOLDS), "{name} {engine}: {text}");
+            assert!(
+                text.contains("3 distinct states"),
+                "{name} {engine}: {text}"
+            );
+        }
     }
 }
 

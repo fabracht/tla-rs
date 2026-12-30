@@ -161,6 +161,11 @@ pub(super) fn place_of(name: &Arc<str>, binding: &Expr) -> Option<usize> {
     }
 }
 
+/// Whether an argument that is evaluated once has a place now.
+pub(super) fn any_place() -> bool {
+    VALUES.with(|values| !values.borrow().is_empty())
+}
+
 /// Whether an earlier use of the argument gave the value in `place`, which counts in `env`.
 pub(super) fn is_known(place: usize, env: &Env) -> bool {
     known_in(place, env).is_some()
