@@ -5,12 +5,24 @@ use std::process::Command;
 
 const HOLDS: i32 = 0;
 const INVARIANT_VIOLATED: i32 = 12;
+const PROPERTY_VIOLATED: i32 = 13;
 const EVALUATION_FAILS: i32 = 75;
 
 const ENGINES: [&str; 2] = ["walker", "inference"];
 
 /// Runs `body` on `engine` with `args` and gives the exit code and the output.
 fn run(name: &str, engine: &str, body: &str, args: &[&str]) -> (Option<i32>, String) {
+    run_with("", name, engine, body, args)
+}
+
+/// [`run`] with one more `directive` in the cfg.
+fn run_with(
+    directive: &str,
+    name: &str,
+    engine: &str,
+    body: &str,
+    args: &[&str],
+) -> (Option<i32>, String) {
     let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
     std::fs::create_dir_all(&dir).unwrap();
     let root = format!(
@@ -18,7 +30,7 @@ fn run(name: &str, engine: &str, body: &str, args: &[&str]) -> (Option<i32>, Str
          RECURSIVE Nest(_)\nNest(n) == IF n = 0 THEN 0 ELSE <<Nest(n - 1)>>\n{body}\n====\n"
     );
     std::fs::write(dir.join("Root.tla"), root).unwrap();
-    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    let cfg = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n{directive}\n");
     std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))
         .arg("Root.tla")
@@ -191,6 +203,32 @@ fn a_primed_level_is_that_of_the_next_state() {
                 text.contains("5 distinct states"),
                 "{name} {engine}: {text}"
             );
+        }
+    }
+}
+
+/// A step changes the level, so `[A]_v` with the level in `v` has no stuttering step (#879).
+#[test]
+fn a_step_changes_the_level_in_a_subscript() {
+    for (name, property, expected) in [
+        ("only", "[][FALSE]_D", PROPERTY_VIOLATED),
+        ("beside", "[][x' # x]_<<x, D>>", PROPERTY_VIOLATED),
+        (
+            "written",
+            "[][x' # x]_<<x, TLCGet(\"level\")>>",
+            PROPERTY_VIOLATED,
+        ),
+        ("holds", "[][D' = D + 1]_D", HOLDS),
+        ("without", "[][x' # x]_x", HOLDS),
+    ] {
+        let body = format!(
+            "D == TLCGet(\"level\")\nInit == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\n\
+             Inv == TRUE\nP == {property}"
+        );
+        for engine in ENGINES {
+            let name = format!("subscript_{name}");
+            let (code, text) = run_with("PROPERTY P", &name, engine, &body, &[]);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
         }
     }
 }

@@ -644,7 +644,7 @@ pub(crate) fn at_level<T>(level: i64, evaluate: impl FnOnce() -> T) -> T {
 }
 
 /// `evaluate` in the next state, whose level `TLCGet("level")` is there.
-pub(super) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
+pub(crate) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
     let level = CHECKER_STATS.with(|stats| stats.borrow().level);
     at_level(level + 1, evaluate)
 }
