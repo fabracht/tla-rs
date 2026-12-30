@@ -789,13 +789,6 @@
   "reason": "evaluation error where TLC passes: init_error: undefined variable `a` help: did you mean `Nat`?"
  },
  {
-  "id": "TSXLevelPrimed",
-  "tlc": "pass 4",
-  "observed": "error",
-  "group": "evaluation error where TLC passes",
-  "reason": "evaluation error where TLC passes: next_error: Assertion failed: \"Failure pre next-state\""
- },
- {
   "id": "TSXTLCCache",
   "tlc": "pass 1",
   "observed": "error",
