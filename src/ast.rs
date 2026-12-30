@@ -874,6 +874,20 @@ pub(crate) fn local_key(name: &str, module: &str) -> Arc<str> {
     format!("{name}{LOCAL_MARK}{}", module.replace(['!', '.'], " ")).into()
 }
 
+const AROUND: &str = " around";
+
+/// The name that a module nested in `module` has for what `name` means there, where `name` means
+/// something else in the nested one, which has it from a module that it extends.
+pub(crate) fn around_key(name: &str, module: &str) -> Arc<str> {
+    local_key(name, &format!("{module}{AROUND}"))
+}
+
+/// The name that `key` is the [`around_key`] of, and the module.
+pub(crate) fn name_around(key: &str) -> Option<(Arc<str>, Arc<str>)> {
+    let (name, module) = key.strip_suffix(AROUND)?.split_once(LOCAL_MARK)?;
+    Some((name.into(), module.replace(' ', "!").into()))
+}
+
 /// Whether `name` is a [`local_key`].
 pub(crate) fn is_local_key(name: &str) -> bool {
     name.contains(LOCAL_MARK)
@@ -1104,19 +1118,6 @@ pub struct NestedScope {
     /// declare but sees of the modules around it. A module that imports it gets
     /// none of them from it.
     pub captured: BTreeSet<Arc<str>>,
-    /// The definitions around the module that it refers to by name, because they use a name
-    /// that means something else in it, and those that these use.
-    pub referred: BTreeMap<Arc<str>, ReferredDefinition>,
-}
-
-/// A definition around a nested module, as [`NestedScope::referred`] has it.
-#[derive(Debug, Clone)]
-pub struct ReferredDefinition {
-    pub params: Vec<Arc<str>>,
-    pub body: Arc<Expr>,
-    /// The names that the nested module has from what it extends and that mean something else
-    /// where the definition is written.
-    pub other_names: BTreeSet<Arc<str>>,
 }
 
 /// How a conjunct of a definition is written.

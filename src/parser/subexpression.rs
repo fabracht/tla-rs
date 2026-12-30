@@ -227,9 +227,7 @@ impl Parser {
     /// definition [`Selection::name`], which that module adds when it is parsed
     /// with the selection requested.
     ///
-    /// One of a module around this nested one is read as it is there. That module defines the
-    /// selection too, because it does not know whether the nested one refers to it when an
-    /// instance of it is made.
+    /// One of a module around this nested one is read as it is there.
     pub(super) fn select_subexpression(
         &mut self,
         name: Arc<str>,
@@ -311,28 +309,10 @@ impl Parser {
     }
 
     /// `selection` of a definition that a module around this nested one writes, as that module
-    /// reads it. It stays a reference to the definition [`Selection::name`] there if it uses a
-    /// name that means something else here.
+    /// reads it.
     fn select_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
         let (params, selected) = self.read_around(selection)?;
-        let name = selection.name();
-        self.refer_to_selection_around(selection.clone());
-        let is_referred = super::spec::uses_one_of(&selected, &self.enclosing.clashing);
-        if is_referred {
-            let (params, body) = self.rename_overridden(&params, &selected);
-            let definition = crate::ast::ReferredDefinition {
-                params,
-                body: std::sync::Arc::new(body),
-                other_names: self.enclosing.clashing.clone(),
-            };
-            self.enclosing.referred.insert(name.clone(), definition);
-        }
-        let selected = match (is_referred, params.is_empty()) {
-            (false, _) => selected,
-            (true, true) => Expr::Var(name),
-            (true, false) => Expr::FnCall(name, params.iter().cloned().map(Expr::Var).collect()),
-        };
-        Ok((params, selected))
+        Ok(self.operator_with_meanings_around(params, selected))
     }
 
     fn read_around(&mut self, selection: &Selection) -> Result<(Vec<Arc<str>>, Expr)> {
@@ -360,13 +340,6 @@ impl Parser {
                 "cannot take subexpression of `{shown}`"
             )))
         })
-    }
-
-    /// Declares `selection`, whose base a module around this nested one defines, as a definition
-    /// that it has from there.
-    pub(super) fn refer_to_selection_around(&mut self, selection: Selection) {
-        self.enclosing.definitions.insert(selection.name());
-        self.selections_around.insert(selection);
     }
 
     /// The subexpression of `operator` of `instance` named by the selectors at

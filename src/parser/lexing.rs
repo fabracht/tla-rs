@@ -27,11 +27,9 @@ pub(super) struct Enclosing {
     pub(super) declared: BTreeSet<Arc<str>>,
     /// The first token of the module nested in them: what they define is written before it.
     pub(super) until: usize,
-    /// The names of what they define that mean something else in the nested module, which has
-    /// them from a module that it extends, and of the definitions around it that use these.
+    /// The names that the nested module has from a module that it extends and that mean something
+    /// else around it.
     pub(super) clashing: BTreeSet<Arc<str>>,
-    /// What [`crate::ast::NestedScope::referred`] says.
-    pub(super) referred: BTreeMap<Arc<str>, crate::ast::ReferredDefinition>,
     /// The parser of the module around it, if the nested module or one around it has such names:
     /// the text of a definition around it is read there.
     pub(super) parser: Option<std::rc::Rc<Parser>>,
@@ -189,8 +187,6 @@ pub struct Parser {
     pub(super) let_bodies: Vec<(Arc<str>, super::subexpression::DefinitionBody)>,
     /// The subexpression names of definitions the module does not define.
     pub(super) selection_requests: BTreeMap<Selection, (usize, usize)>,
-    /// The subexpression names of definitions around this nested module.
-    pub(super) selections_around: BTreeSet<Selection>,
     /// The subexpression names, requested by the modules using this one, that it
     /// defines when it defines their base.
     pub(super) requested_selections: BTreeSet<Selection>,
@@ -375,7 +371,6 @@ impl Parser {
             definition_bodies: BTreeMap::new(),
             let_bodies: Vec::new(),
             selection_requests: BTreeMap::new(),
-            selections_around: BTreeSet::new(),
             requested_selections: BTreeSet::new(),
         })
     }

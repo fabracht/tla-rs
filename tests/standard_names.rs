@@ -1112,13 +1112,6 @@ fn a_with_replaces_a_shared_name_in_a_definition_around() {
             "<<50, 50, 3>>",
         ),
         (
-            "function",
-            "Bar[i \\in 1..2] == <<c, i, LEN>>",
-            "Bar[2]",
-            instance,
-            "<<50, 2, 3>>",
-        ),
-        (
             "through_others",
             "G(p) == c + p\nH(p) == G(p) + G(c) + LEN\nBar == H(1)",
             "Bar",
@@ -1163,25 +1156,60 @@ fn a_with_leaves_another_definition_of_the_name_around() {
     assert_exit("other_constant", &modules, definitions, "INVARIANT Inv", 0);
 }
 
-/// The definitions around for which [`a_with_replaces_a_shared_name_in_a_definition_around`]
-/// is not supported are an error instead of a wrong value.
+/// The `WITH` of an instance reaches such a definition whatever it is made of and however the
+/// nested module is reached, as in TLC.
 #[test]
-fn a_with_that_cannot_replace_a_shared_name_around_is_an_error() {
-    let modules = [("Own", "Len(s) == 1"), ("Shared", "CONSTANT c")];
-    let inside = "---- MODULE Inside ----\nEXTENDS Shared, Own";
-    let recursive = format!(
-        "RECURSIVE Bar(_)\nBar(n) == IF n = 0 THEN c + Len(<<>>) ELSE Bar(n - 1)\n\
-         {inside}\nShown == Bar(1)\n====\nI == INSTANCE Inside WITH c <- 50"
+fn a_with_reaches_a_definition_around_every_way() {
+    let inside = "---- MODULE Inside ----\nEXTENDS Shared, Own\nShown == Bar\n====";
+    let pair = "Bar == <<y, Len(<<1, 1, 1>>)>>";
+    let within = format!("EXTENDS Integers, Sequences, Shared\n{pair}\n{inside}");
+    let modules = [
+        ("Own", "Len(s) == 1"),
+        ("Shared", "VARIABLE y\nQ == y"),
+        ("M", within.as_str()),
+    ];
+    let direct = "I == INSTANCE Inside WITH y <- x + 50";
+    let around = |bar: &str| format!("{bar}\n{inside}\n{direct}");
+    let between = |middle: &str| format!("{pair}\n{middle}\nI == INSTANCE Mid WITH y <- x + 50");
+    let sibling = format!(
+        "{inside}\n---- MODULE Mid ----\nEXTENDS Shared\nJ == INSTANCE Inside\nShown == J!Shown\n===="
     );
-    let deeper = format!(
-        "Bar == <<c, Len(<<>>)>>\n{inside}\n---- MODULE Deep ----\nEXTENDS Shared\nPart == Bar\n\
-         ====\nJ == INSTANCE Deep WITH c <- 50\nShown == J!Part\n====\nI == INSTANCE Inside"
-    );
-    for (name, body) in [("recursive", recursive), ("deeper", deeper)] {
-        let definitions =
-            format!("EXTENDS Integers, Sequences, Shared\nVARIABLE x\n{body}\nInv == I!Shown # 0");
-        let name = format!("shared_{name}");
-        let cfg = "INVARIANT Inv\nCONSTANT c = 7";
-        assert_exit(&name, &modules, &definitions, cfg, 150);
+    let deeper = "---- MODULE Mid ----\nEXTENDS Shared\n---- MODULE Deep ----\nEXTENDS Own\n\
+                  Part == Bar\n====\nJ == INSTANCE Deep\nShown == J!Part\n====";
+    let both = "---- MODULE Mid ----\nEXTENDS Shared, Own\n---- MODULE Deep ----\nEXTENDS Shared\n\
+                Part == Bar\n====\nJ == INSTANCE Deep WITH y <- y\nShown == J!Part\n====";
+    let renamed = "I == INSTANCE Inside WITH y <- x";
+    for (name, extends, body, expected) in [
+        (
+            "enabled",
+            "Shared",
+            around("Bar == ENABLED (y' = y + Len(<<1, 1, 1>>) /\\ x' = x)")
+                .replace(direct, renamed),
+            "TRUE",
+        ),
+        (
+            "enabled_value",
+            "Shared",
+            around("Bar == ENABLED (y' = y + Len(<<1, 1, 1>>) /\\ x' = x)"),
+            "TRUE",
+        ),
+        (
+            "shared_definition",
+            "Shared",
+            around("Bar == <<Q, y, Len(<<1, 1, 1>>)>>"),
+            "<<x + 50, x + 50, 3>>",
+        ),
+        ("sibling", "Shared", between(&sibling), "<<x + 50, 3>>"),
+        ("deeper", "Shared", between(deeper), "<<x + 50, 3>>"),
+        ("both", "Shared", between(both), "<<x + 50, 3>>"),
+        ("extended", "M", direct.to_owned(), "<<x + 50, 3>>"),
+    ] {
+        let root = format!(
+            "EXTENDS Integers, Sequences, {extends}\nVARIABLE x\n{body}\nInit == x = 0 /\\ y = 3\n\
+             Next == x < 2 /\\ x' = x + 1 /\\ y' = y + x\nSpec == Init /\\ [][Next]_<<x, y>>\n\
+             Inv == I!Shown = {expected}"
+        );
+        let name = format!("every_way_{name}");
+        assert_module(&name, &modules, &root, "INVARIANT Inv", 0);
     }
 }

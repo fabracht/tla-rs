@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, infix_key, infix_symbol,
-    name_shown,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, around_key, infix_key,
+    infix_symbol, name_shown,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -50,18 +50,6 @@ struct BehaviorConjuncts {
     fairness: Vec<FairnessConstraint>,
     quantified_fairness: Vec<(Arc<str>, Expr, Expr)>,
     liveness_properties: Vec<LivenessProperty>,
-}
-
-/// Whether `body`, as written, uses one of `names`, that of an instance among them.
-pub(super) fn uses_one_of(body: &Expr, names: &BTreeSet<Arc<str>>) -> bool {
-    let is_used = |name: &Arc<str>| {
-        let first = name.split('!').next().unwrap_or(name);
-        names.contains(name) || names.contains(first)
-    };
-    crate::eval::visit_subexpressions(body, &|part| match part {
-        Expr::QualifiedCall(instance, ..) => uses_one_of(instance, names),
-        _ => crate::eval::names_of(part).iter().any(is_used),
-    })
 }
 
 impl Parser {
@@ -164,9 +152,6 @@ impl Parser {
         self.named_levels = nested.named_levels;
         self.integer_slash = nested.integer_slash;
         self.slash_defined = nested.slash_defined;
-        for selection in &nested.selections_around {
-            self.define_selection_for_nested(selection);
-        }
         self.nested_modules.insert(name.clone(), Arc::new(spec));
         self.nested_paths.insert(name, path);
         self.passed_module_bounds = close + 1;
@@ -218,8 +203,7 @@ impl Parser {
                 .cloned()
                 .collect(),
             until: self.pos,
-            clashing: BTreeSet::new(),
-            referred: self.enclosing.referred.clone(),
+            clashing: extended.keys().cloned().collect(),
             parser: (self.enclosing.parser.is_some() || !extended.is_empty())
                 .then(|| std::rc::Rc::new(self.clone())),
         };
@@ -237,80 +221,84 @@ impl Parser {
             specification_names: Vec::new(),
             local_definitions: BTreeSet::new(),
             selection_requests: BTreeMap::new(),
-            selections_around: BTreeSet::new(),
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
             ..self.clone()
         };
-        nested.enclosing.clashing =
-            nested.refer_to_users_around(extended.keys().cloned().collect());
+        nested.keep_meanings_around();
         for (name, is_standard) in extended {
             nested.forget_from_around(&name, is_standard);
         }
         nested
     }
 
-    /// Leaves out the bodies of what the modules around this nested one define with one of
-    /// `names`, which mean something else in it. A use of such a definition stays a reference to
-    /// it, for an instance of the module to resolve where it is declared. Returns `names` and
-    /// those of these definitions.
-    fn refer_to_users_around(&mut self, mut names: BTreeSet<Arc<str>>) -> BTreeSet<Arc<str>> {
-        let mut all = names.clone();
-        let extended = names.clone();
-        for definition in self.enclosing.referred.values_mut() {
-            definition.other_names.extend(extended.iter().cloned());
+    /// Gives what the modules around this nested one define names of their own
+    /// ([`crate::ast::around_key`]) for those that mean something else in it.
+    fn keep_meanings_around(&mut self) {
+        if self.enclosing.clashing.is_empty() {
+            return;
         }
-        loop {
-            let uses = |body: &Expr| uses_one_of(body, &names);
-            let constants = self.definitions.iter().filter(|(_, body)| uses(body));
-            let operators = self
-                .fn_definitions
-                .iter()
-                .filter(|(_, (_, body))| uses(body));
-            let users: BTreeSet<Arc<str>> = constants
-                .map(|(name, _)| name.clone())
-                .chain(operators.map(|(name, _)| name.clone()))
-                .collect();
-            if users.is_empty() {
-                return all;
-            }
-            all.extend(users.iter().cloned());
-            for user in &users {
-                self.note_referred(user, &extended);
-            }
-            for user in &users {
-                self.definitions.remove(user);
-                self.fn_definitions.remove(user);
-            }
-            names = users;
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys = (self.enclosing.clashing.iter()).map(|name| around_key(name, &module));
+        self.enclosing.definitions.extend(keys);
+        let definitions = std::mem::take(&mut self.definitions);
+        for (name, body) in definitions {
+            let body = self.with_meanings_around(body);
+            self.definitions.insert(name, body);
+        }
+        let operators = std::mem::take(&mut self.fn_definitions);
+        for (name, (params, body)) in operators {
+            let definition = self.operator_with_meanings_around(params, body);
+            self.fn_definitions.insert(name, definition);
         }
     }
 
-    /// Notes the definition `name` around this nested module, with those that it uses, among
-    /// what the module refers to by name. The module has the names `extended` from elsewhere.
-    fn note_referred(&mut self, name: &Arc<str>, extended: &BTreeSet<Arc<str>>) {
-        let mut pending = vec![name.clone()];
-        while let Some(name) = pending.pop() {
-            if self.enclosing.referred.contains_key(&name) {
-                continue;
-            }
-            let (params, body) = match (self.definitions.get(&name), self.fn_definitions.get(&name))
-            {
-                (Some(body), _) => {
-                    let body = self.rename_overridden_in_definition(&name, body);
-                    (Vec::new(), body)
-                }
-                (None, Some((params, body))) => self.rename_overridden(params, body),
-                (None, None) => continue,
-            };
-            pending.extend(crate::substitution::names_read_by(&body));
-            let definition = crate::ast::ReferredDefinition {
-                params,
-                body: Arc::new(body),
-                other_names: extended.clone(),
-            };
-            self.enclosing.referred.insert(name, definition);
+    /// [`Parser::with_meanings_around`] for a `body` with `params`.
+    pub(super) fn operator_with_meanings_around(
+        &mut self,
+        params: Vec<Arc<str>>,
+        body: Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
+        match self.with_meanings_around(Expr::Lambda(params, Box::new(body))) {
+            Expr::Lambda(params, body) => (params, *body),
+            body => (Vec::new(), body),
         }
+    }
+
+    /// `body`, which is written in a module around this nested one, with the names of
+    /// [`Parser::keep_meanings_around`], also for what an instance of such a name has.
+    fn with_meanings_around(&mut self, body: Expr) -> Expr {
+        let clashing = &self.enclosing.clashing;
+        let used = std::cell::RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(&body, &|part| {
+            let instance = match part {
+                Expr::QualifiedCall(instance, ..) => crate::eval::names_of(instance),
+                _ => &[],
+            };
+            let names = crate::eval::names_of(part).iter().chain(instance);
+            let is_clashing = |name: &&Arc<str>| {
+                let first = name.split('!').next().unwrap_or(name);
+                clashing.contains(*name) || clashing.contains(first)
+            };
+            used.borrow_mut().extend(names.filter(is_clashing).cloned());
+            false
+        });
+        let used = used.into_inner();
+        if used.is_empty() {
+            return body;
+        }
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys: Vec<(Arc<str>, Arc<str>)> = used
+            .into_iter()
+            .map(|name| (around_key(&name, &module), name))
+            .collect();
+        let names = keys.iter().map(|(key, _)| key.clone());
+        self.enclosing.definitions.extend(names);
+        let renamings: Vec<(Arc<str>, Expr)> = keys
+            .into_iter()
+            .map(|(key, name)| (name, Expr::Var(key)))
+            .collect();
+        crate::substitution::substitute_expr(&body, &renamings)
     }
 
     /// Leaves out what the modules around this nested one define or declare as `name`, which it
@@ -735,7 +723,6 @@ impl Parser {
                     extends: self.enclosing.extends.clone(),
                     instances: self.enclosing.instances.clone(),
                     captured,
-                    referred: self.enclosing.referred.clone(),
                 })
             });
 
@@ -823,16 +810,6 @@ impl Parser {
         let requested: Vec<Selection> = self.requested_selections.iter().cloned().collect();
         for selection in requested {
             self.define_selection(&selection);
-        }
-    }
-
-    /// Defines `selection` for a module nested here, or has the module around this one do so if
-    /// that one defines its base.
-    fn define_selection_for_nested(&mut self, selection: &Selection) {
-        if self.is_defined_around(&selection.base) {
-            self.refer_to_selection_around(selection.clone());
-        } else {
-            self.define_selection(selection);
         }
     }
 
