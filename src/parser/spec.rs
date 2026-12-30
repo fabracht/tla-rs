@@ -225,6 +225,10 @@ impl Parser {
             written_names: Default::default(),
             ..self.clone()
         };
+        nested.used_sets = super::standard_names::used_sets(
+            &nested.tokens[nested.pos..],
+            &nested.nested_module_bounds,
+        );
         nested.keep_meanings_around();
         for (name, is_standard) in extended {
             nested.forget_from_around(&name, is_standard);

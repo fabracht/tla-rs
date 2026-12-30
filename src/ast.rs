@@ -798,6 +798,14 @@ pub struct InstanceDecl {
     pub site: (usize, usize),
 }
 
+impl InstanceDecl {
+    /// Whether the module writes the instance, and does not have it for what a module it imports
+    /// needs.
+    pub(crate) fn is_written(&self) -> bool {
+        self.site != (0, 0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FairnessConstraint {
     Weak(Expr, Expr),

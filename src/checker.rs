@@ -905,34 +905,27 @@ fn imported_modules(
     imported
 }
 
-/// `Nat` or `Int`, with the module that defines it, if `spec` uses it and `imported` has no
-/// module that gives it.
+/// `Nat` or `Int`, with the module that defines it, if `spec` uses it and no module it imports
+/// gives it, as `is_imported` tells.
 fn unimported_set(
     spec: &Spec,
-    imported: &BTreeSet<Arc<str>>,
+    is_imported: &mut dyn FnMut(&str) -> bool,
 ) -> Option<(&'static str, &'static str)> {
-    let has_integers = imported.contains("Integers");
-    let has_naturals = has_integers || imported.contains("Naturals");
-    if spec.uses_set("Nat") && !has_naturals {
-        return Some(("Nat", "Naturals"));
-    }
-    (spec.uses_set("Int") && !has_integers).then_some(("Int", "Integers"))
+    [("Nat", "Naturals"), ("Int", "Integers")]
+        .into_iter()
+        .find(|(set, _)| spec.uses_set(set) && !is_imported(set))
 }
 
-/// [`unimported_set`] for the modules that `spec` reaches, with the name of the module. A
-/// nested one sees what the modules around it import, and is left out.
+/// [`unimported_set`] for the modules that `spec` reaches or that are nested in them, with the
+/// name of the module.
 #[cfg(not(target_arch = "wasm32"))]
 fn unimported_set_in_modules(
     spec: &Spec,
     registry: &mut ModuleRegistry,
     spec_path: &std::path::Path,
-) -> Option<(Arc<str>, &'static str, &'static str)> {
-    let reached_from = |spec: &Spec| -> Vec<Arc<str>> {
-        let instanced = spec.instances.iter().map(|inst| inst.module_name.clone());
-        spec.extends.iter().cloned().chain(instanced).collect()
-    };
+) -> Option<(String, &'static str, &'static str)> {
     let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
-    let mut pending = reached_from(spec);
+    let mut pending = crate::modules::modules_of(spec, spec_path);
     while let Some(name) = pending.pop() {
         if stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
             continue;
@@ -940,14 +933,15 @@ fn unimported_set_in_modules(
         let Ok(module) = registry.load(&name, spec_path).cloned() else {
             continue;
         };
-        pending.extend(reached_from(&module));
-        if module.nested.is_none()
-            && let Some((set, writer)) = unimported_set(
-                &module,
-                &imported_modules(&module, registry, Some(spec_path)),
-            )
-        {
-            return Some((name, set, writer));
+        pending.extend(crate::modules::modules_of(
+            &module,
+            std::path::Path::new(&*name),
+        ));
+        if let Some((set, writer)) = unimported_set(&module, &mut |set| {
+            registry.imports(&module, set, spec_path)
+        }) {
+            let path: Vec<&str> = name.rsplit('!').collect();
+            return Some((path.join(" in "), set, writer));
         }
     }
     None
@@ -994,7 +988,18 @@ pub fn unimported_standard_operator(
             "Unknown operator `{set}` in module {user}: it is defined in the standard module {module}, which {user} does not extend (add {module} to its EXTENDS)"
         ));
     }
-    let (operator, module) = if let Some(set) = unimported_set(spec, &imported) {
+    let is_given = |set: &str| {
+        let gives = |module: &Arc<str>| stdlib::definition_seen_through(module, set).is_some();
+        imported.iter().any(gives)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut is_imported = |set: &str| match spec_path {
+        Some(path) => registry.imports(spec, set, path),
+        None => is_given(set),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let mut is_imported = is_given;
+    let (operator, module) = if let Some(set) = unimported_set(spec, &mut is_imported) {
         set
     } else if imported.contains("FiniteSets") {
         return None;
