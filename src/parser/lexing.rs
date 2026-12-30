@@ -776,6 +776,7 @@ impl Parser {
             | Token::Lemma
             | Token::ProofStep
             | Token::By
+            | Token::Take
             | Token::New
             | Token::Prove
             | Token::Qed

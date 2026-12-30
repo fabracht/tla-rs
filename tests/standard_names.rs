@@ -1452,6 +1452,18 @@ fn a_label_or_an_assumed_name_needs_no_import() {
             "taken",
             "THEOREM TRUE\n<1>1. TAKE Nat, Int \\in {1}\n<1>q. QED OBVIOUS\nInv == TRUE",
         ),
+        (
+            "taken_without_set",
+            "THEOREM TRUE\n<1>1. TAKE Nat, Int\n<1>q. QED OBVIOUS\nInv == TRUE",
+        ),
+        (
+            "assumed_kind",
+            "THEOREM ASSUME STATE Nat, ACTION Int PROVE TRUE\nInv == TRUE",
+        ),
+        (
+            "temporal_quantifiers",
+            "P == \\EE Nat : TRUE\nQ == \\AA Int : TRUE\nInv == TRUE",
+        ),
     ] {
         let root = format!("VARIABLE x\n{STILL}\n{unit}");
         assert_module(&format!("unit_{name}"), &[], &root, "INVARIANT Inv", 0);

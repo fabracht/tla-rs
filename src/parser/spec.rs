@@ -524,6 +524,7 @@ impl Parser {
                 }
                 Token::ProofStep
                 | Token::By
+                | Token::Take
                 | Token::New
                 | Token::Prove
                 | Token::Qed

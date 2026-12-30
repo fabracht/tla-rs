@@ -232,16 +232,15 @@ impl OwnNames {
                     let declared = declared_names(tokens, at + 1);
                     own.add(tokens, declared, open_lets == 0);
                 }
-                Token::Exists | Token::Forall | Token::Choose | Token::Lambda => {
+                Token::Exists | Token::Forall | Token::Choose | Token::Lambda | Token::Take => {
                     own.add(tokens, bound_names(tokens, at + 1), false);
                 }
-                Token::New => own.add(tokens, assumed_name(tokens, at), false),
-                Token::By => {
-                    let taken = bound_names(tokens, at + 1);
-                    let is_take = taken
-                        .last()
-                        .is_some_and(|last| *value_at(tokens, last + 1) == Token::In);
-                    own.add(tokens, taken.into_iter().filter(|_| is_take), false);
+                Token::CustomOp(symbol) if matches!(&**symbol, "\\EE" | "\\AA") => {
+                    own.add(tokens, bound_names(tokens, at + 1), false);
+                }
+                Token::New => own.add(tokens, [at + 1], false),
+                Token::Ident(kind) if matches!(&**kind, "STATE" | "ACTION" | "TEMPORAL") => {
+                    own.add(tokens, [at + 1], false);
                 }
                 Token::LBracket if opens_function(tokens, at) => {
                     own.add(tokens, bound_names(tokens, at + 1), false);
@@ -398,17 +397,6 @@ fn declared_names(tokens: &[Spanned<Token>], mut at: usize) -> Vec<usize> {
         }
         at += 1;
     }
-}
-
-/// The place of the name that the `NEW` at `at` declares, after the kind it may give, as in
-/// `NEW STATE p`.
-fn assumed_name(tokens: &[Spanned<Token>], at: usize) -> Option<usize> {
-    let is_kind = matches!(
-        value_at(tokens, at + 1),
-        Token::Constants | Token::Variables
-    ) || matches!(value_at(tokens, at + 1), Token::Ident(kind) if matches!(&**kind, "STATE" | "ACTION" | "TEMPORAL"));
-    let place = at + 1 + usize::from(is_kind);
-    is_name(value_at(tokens, place)).then_some(place)
 }
 
 /// The places of the names that a quantifier, `CHOOSE` or `LAMBDA` binds from `at` on, up to its
