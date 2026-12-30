@@ -145,7 +145,12 @@ pub(crate) fn varies_in_search(
 /// for all of them, while a register, any other statistic, a random element and the time can
 /// change from one copy to the next.
 pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
-    reaches(expr, defs, &[], &|part| match part {
+    reaches(expr, defs, &[], &varies_itself_within_step)
+}
+
+/// Whether `part` varies within a step by what it itself is ([`varies_within_step`]).
+pub(crate) fn varies_itself_within_step(part: &Expr) -> bool {
+    match part {
         Expr::TLCGet(key) => !matches!(
             key.as_ref(),
             Expr::Lit(Value::Str(key)) if matches!(key.as_ref(), "level" | "config")
@@ -158,7 +163,7 @@ pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
         | Expr::JavaTime
         | Expr::SystemTime => true,
         _ => false,
-    })
+    }
 }
 
 /// Whether `expr` reads or writes what the search leaves behind: the statistics of
