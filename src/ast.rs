@@ -3156,6 +3156,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Env, Expr, Value, last_index_of};
+    use crate::intern::signature;
 
     fn names(texts: &[&str]) -> Vec<Arc<str>> {
         texts.iter().map(|&text| text.into()).collect()
@@ -3169,8 +3170,17 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_found_among_names_with_the_same_length_and_last_bytes() {
-        let texts = ["a_counter", "b_counter", "c", "d", "e", "f", "g_counter"];
+    fn a_name_is_found_among_names_with_the_same_signature() {
+        let texts = [
+            "received_a_messages",
+            "received_b_messages",
+            "c",
+            "d",
+            "e",
+            "f",
+            "received_g_messages",
+        ];
+        assert_eq!(signature(texts[0]), signature(texts[1]));
         let mut env = Env::new();
         for (value, name) in names(&texts).into_iter().enumerate() {
             assert!(env.insert(name, Value::Int(value as i64)).is_none());
@@ -3180,11 +3190,15 @@ mod tests {
             texts.map(|text| found(&env, text)),
             [0, 1, 2, 3, 4, 5, 6].map(Some)
         );
-        assert_eq!(found(&env, "h_counter"), None);
-        assert_eq!(env.remove(&"b_counter".into()).map(|v| number(&v)), Some(1));
-        assert_eq!(found(&env, "a_counter"), Some(0));
-        assert_eq!(found(&env, "b_counter"), None);
-        assert_eq!(found(&env, "g_counter"), Some(6));
+        assert_eq!(found(&env, "received_h_messages"), None);
+        assert_eq!(
+            env.remove(&"received_b_messages".into())
+                .map(|v| number(&v)),
+            Some(1)
+        );
+        assert_eq!(found(&env, "received_a_messages"), Some(0));
+        assert_eq!(found(&env, "received_b_messages"), None);
+        assert_eq!(found(&env, "received_g_messages"), Some(6));
         assert_eq!(
             env.insert("c".into(), Value::Int(9)).map(|v| number(&v)),
             Some(2)

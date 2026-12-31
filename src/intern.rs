@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::shared_values::HashesValues;
+use crate::shared_values::{HashesValues, MULTIPLIER};
 
 thread_local! {
     static NAMES: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
@@ -31,21 +31,21 @@ pub fn primed_name(base: &str) -> Arc<str> {
     })
 }
 
-/// A number that equal names have alike and that few others share: the length of the name and
-/// its last bytes, which tell `v1` from `v2` and from `v1'`.
+/// A number that equal names have alike and that few others share, made of the length of the name
+/// and its first and last eight bytes: names often differ at one end only, as `n1_vote` and
+/// `n2_vote` or `v1` and `v2` do.
 pub(crate) fn signature(name: &str) -> u64 {
-    const LAST: usize = 7;
     let bytes = name.as_bytes();
-    let last = match bytes.last_chunk::<8>() {
-        Some(chunk) => u64::from_be_bytes(*chunk) << 8 >> 8,
-        None => bytes
-            .iter()
-            .rev()
-            .take(LAST)
-            .rev()
-            .fold(0, |number, &byte| number << 8 | u64::from(byte)),
+    let (first, last) = match (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
+        (Some(first), Some(last)) => (u64::from_be_bytes(*first), u64::from_be_bytes(*last)),
+        _ => (
+            0,
+            bytes
+                .iter()
+                .fold(0, |number, &byte| number << 8 | u64::from(byte)),
+        ),
     };
-    last | (bytes.len() as u64) << 56
+    first.wrapping_mul(MULTIPLIER) ^ last ^ (bytes.len() as u64) << 56
 }
 
 /// The position of the last of `items` whose name is `key`. The names of a specification are
@@ -77,7 +77,7 @@ mod tests {
     use super::signature;
 
     #[test]
-    fn a_signature_tells_length_and_last_bytes() {
+    fn a_signature_tells_length_and_both_ends() {
         let texts = [
             "",
             "x",
@@ -88,12 +88,21 @@ mod tests {
             "1234567",
             "12345678",
             "a2345678'",
+            "n01_counter'",
+            "n02_counter'",
+            "n01_counted'",
         ];
         let mut signatures = texts.map(signature).to_vec();
         signatures.sort_unstable();
         signatures.dedup();
         assert_eq!(signatures.len(), texts.len());
-        assert_eq!(signature("ax345678"), signature("bx345678"));
-        assert_ne!(signature("a2345678"), signature("aa2345678"));
+        assert_eq!(
+            signature("12345678a12345678"),
+            signature("12345678b12345678")
+        );
+        assert_ne!(
+            signature("12345678a12345678"),
+            signature("12345678aa12345678")
+        );
     }
 }
