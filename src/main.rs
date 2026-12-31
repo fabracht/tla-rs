@@ -15,7 +15,7 @@ use tla_checker::checker::{
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
     check_result_to_json, eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
     format_trace_with_diffs, format_value, no_behavior_warning, prepare_spec,
-    unchecked_predicate_warning, write_trace_json,
+    unchecked_predicate_warning, write_counterexample_json, write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
@@ -1386,71 +1386,17 @@ fn main() -> ExitCode {
 
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
-        return exit_with(status);
     }
-
-    if let Some(ref trace_path) = config.trace_json_path {
-        let trace = match &result {
-            CheckResult::InvariantViolation(cex, _) => {
-                Some((cex.trace.as_slice(), cex.actions.as_slice()))
-            }
-            CheckResult::RefinementViolation(violation, _) => {
-                Some((violation.trace.as_slice(), violation.actions.as_slice()))
-            }
-            CheckResult::Deadlock(trace, actions, _) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::PropertyViolation(violation, _) => {
-                Some((violation.trace.as_slice(), violation.actions.as_slice()))
-            }
-            CheckResult::NextError(_, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::SuccessorError(_, _, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::InvariantError(_, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            _ => None,
-        };
-        if let Some((trace, actions)) = trace {
-            if let Err(e) = write_trace_json(trace_path, trace, actions, &spec.vars) {
-                eprintln!(
-                    "failed to write trace JSON to {}: {}",
-                    trace_path.display(),
-                    e
-                );
-            } else if config.verbosity >= 2 {
-                println!("Trace written to {}", trace_path.display());
-            }
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ref cex_path) = save_counterexample_path
-        && let CheckResult::InvariantViolation(ref cex, _) = result
-    {
-        let inv_name = spec
-            .invariant_names
-            .get(cex.violated_invariant)
-            .and_then(|n| n.as_ref())
-            .map(|n| n.as_ref());
-        if let Err(e) = tla_checker::checker::write_counterexample_json(
-            cex_path,
-            cex,
-            Some(&spec_path),
-            &spec.vars,
-            inv_name,
-        ) {
-            eprintln!(
-                "failed to write counterexample JSON to {}: {}",
-                cex_path.display(),
-                e
-            );
-        } else {
-            println!("Counterexample saved to {}", cex_path.display());
-        }
+    export_trace(
+        &result,
+        &config,
+        save_counterexample_path.as_deref(),
+        &spec_path,
+        &spec,
+    );
+    if config.json_output {
+        return exit_with(status);
     }
 
     let also_failed = extract_stats(&result)
@@ -1845,6 +1791,49 @@ fn print_violation_breakdown(stats: &CheckStats) {
             println!("    {}: {} violation(s)", name, count);
         }
         println!();
+    }
+}
+
+/// Writes the trace that `result` reports to the files of `--trace-json` and
+/// `--save-counterexample`, or says that there is none. Under `--json` standard output holds the
+/// report alone.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_trace(
+    result: &CheckResult,
+    config: &CheckerConfig,
+    counterexample_path: Option<&Path>,
+    spec_path: &str,
+    spec: &Spec,
+) {
+    let trace_path = config.trace_json_path.as_deref();
+    let Some(trace) = result.reported_trace() else {
+        for path in [trace_path, counterexample_path].into_iter().flatten() {
+            eprintln!(
+                "Note: the run has no trace, {} is not written",
+                path.display()
+            );
+        }
+        return;
+    };
+    let say = |message: String| match config.json_output {
+        true => eprintln!("{message}"),
+        false => println!("{message}"),
+    };
+    if let Some(path) = trace_path {
+        match write_trace_json(path, &trace, &spec.vars) {
+            Err(e) => eprintln!("failed to write trace JSON to {}: {e}", path.display()),
+            Ok(()) if config.verbosity >= 2 => say(format!("Trace written to {}", path.display())),
+            Ok(()) => {}
+        }
+    }
+    if let Some(path) = counterexample_path {
+        match write_counterexample_json(path, &trace, spec_path, spec) {
+            Err(e) => eprintln!(
+                "failed to write counterexample JSON to {}: {e}",
+                path.display()
+            ),
+            Ok(()) => say(format!("Counterexample saved to {}", path.display())),
+        }
     }
 }
 
