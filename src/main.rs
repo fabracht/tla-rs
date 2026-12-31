@@ -463,6 +463,14 @@ impl Failure {
         }
     }
 
+    /// A wrong use that standard error shows with the notes and the help of `diagnostic`.
+    fn described(diagnostic: Diagnostic) -> Self {
+        Self {
+            shown: diagnostic.render_simple(),
+            ..Self::usage(diagnostic.message)
+        }
+    }
+
     fn with_hint(self, hint: impl std::fmt::Display) -> Self {
         Self {
             shown: format!("{}\n{hint}", self.shown),
@@ -575,7 +583,7 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
                             .with_note(
                                 "bare identifiers like s1 are treated as model values (strings)",
                             );
-                            return Err(Failure::usage(diag.render_simple()));
+                            return Err(Failure::described(diag));
                         }
                     }
                 } else {
@@ -897,8 +905,8 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
             path => {
                 if spec_path.is_none() && is_likely_subcommand(path) {
                     let tla = &args[0];
-                    return Err(Failure::usage(format!(
-                        "error: '{path}' looks like a subcommand, but tla doesn't use subcommands."
+                    return Err(Failure::labelled(format!(
+                        "'{path}' looks like a subcommand, but tla doesn't use subcommands."
                     ))
                     .with_hint(format!(
                         "\nUsage: {tla} <spec.tla> [options]\n\nExample: {tla} yourspec.tla --max-states 10000\n         {tla} yourspec.tla --quick"

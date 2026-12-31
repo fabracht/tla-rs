@@ -84,6 +84,8 @@ impl Failing<'_> {
         assert_eq!(report["status"], "error", "{name}: {report}");
         let message = report["error"].as_str().unwrap_or_default();
         assert!(message.contains(error), "{name}: {report}");
+        let is_alone = !message.starts_with("error: ") && !message.contains('\n');
+        assert!(is_alone, "{name}: {report}");
         assert!(!output.stderr.is_empty(), "{name}: nothing on stderr");
     }
 }
@@ -117,6 +119,7 @@ fn a_wrong_option_is_a_json_object() {
     };
     run("config", &["--config", "none.cfg"]).check(151, "failed to read config none.cfg");
     run("constant", &["-c", "N"]).check(1, "--constant requires NAME=VALUE format");
+    run("constant_value", &["-c", "N=["]).check(1, "invalid constant value `[`");
     run("limit", &["--max-powerset", "many"]).check(1, "invalid value for --max-powerset");
     run("value", &["--max-states"]).check(1, "--max-states requires a value");
     run("option", &["--none"]).check(1, "unknown option: --none");
@@ -130,7 +133,8 @@ fn a_failure_of_a_mode_with_a_text_ends_with_a_json_object() {
     let spec = GOOD.replace("VARIABLE x", "CONSTANT N\nVARIABLE x");
     std::fs::write(dir.join("M.tla"), spec).expect("the spec is written");
     std::fs::write(dir.join("bad.json"), "{").expect("the manifest is written");
-    let cases: [(&[&str], i32, &str); 5] = [
+    let cases: [(&[&str], i32, &str); 6] = [
+        (&["check"], 1, "looks like a subcommand"),
         (&["M.tla", "--scenario", "step: TRUE"], 151, "N"),
         (&["M.tla", "--scenario", "nothing"], 1, "scenario"),
         (&["--present", "none.json", "--validate"], 1, "none.json"),
