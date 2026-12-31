@@ -231,6 +231,30 @@ enum Cont<'a> {
     AfterReplacement(&'a Arc<str>, &'a Cont<'a>),
 }
 
+/// How a `\A` is walked.
+#[derive(Clone, Copy)]
+enum Universals {
+    /// As the conjunction of its elements: it can assign, or what follows can have another value
+    /// or an effect for each way it holds.
+    Conjunctions,
+    /// Once, when it is found to assign nothing ([`assigns_nothing`]).
+    Asked,
+    /// Once, as part of one that assigns nothing.
+    Conditions,
+}
+
+impl Universals {
+    /// How those of the initial predicate `init` are walked.
+    fn of_init(init: &Expr, ctx: &WalkCtx<'_>) -> Self {
+        let varies = ctx.side_effects.get()
+            || super::search_reads::uses_run_dependent_builtin(init, ctx.defs);
+        match varies {
+            true => Self::Conjunctions,
+            false => Self::Asked,
+        }
+    }
+}
+
 /// The mutable state of one walk: the label to attribute to each successor, the
 /// sink they are collected into, and the shadow journal.
 ///
@@ -242,6 +266,7 @@ enum Cont<'a> {
 /// context; the journal reconstructs that with one flat env. See `discharge`.
 struct Run<'r> {
     action: Option<Arc<str>>,
+    universals: Universals,
     results: &'r mut Vec<Transition>,
     journal: Vec<(Arc<str>, Option<Value>)>,
     /// The `LET` operators defined around the expression walked: a call of one
@@ -328,6 +353,7 @@ pub(crate) fn walk_next(
 ) -> Result<bool> {
     let mut run = Run {
         action,
+        universals: Universals::Conjunctions,
         results,
         journal: Vec::new(),
         local_operators: Vec::new(),
@@ -367,6 +393,7 @@ pub(crate) fn walk_init(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::of_init(init, &ctx),
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
@@ -418,6 +445,7 @@ pub(crate) fn walk_action_enabled(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::Conjunctions,
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
@@ -456,6 +484,7 @@ pub(crate) fn walk_action_successors(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::Conjunctions,
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
@@ -729,11 +758,13 @@ fn walk_inner(
                     }
                 })
                 .collect();
-            if assigns_nothing(node, part, env, ctx) {
+            if assigns_nothing(node, part, env, ctx, run) {
                 let mut outcome = Ok(());
                 for item in &items {
                     let holds = Cell::new(false);
+                    let around = std::mem::replace(&mut run.universals, Universals::Conditions);
                     outcome = walk(item, &Cont::Holds(&holds), env, ctx, run).and(outcome);
+                    run.universals = around;
                     if !holds.get() {
                         return outcome;
                     }
@@ -1035,19 +1066,33 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
 /// this branch. It gives no variable one then, so the rest is the same for every way it holds and
 /// is walked once. Each element is still walked, because TLC reports an error in a disjunct after
 /// a true one, once it has met what follows the true one. `part` is what is kept of `node`.
-fn assigns_nothing(node: &Expr, part: Option<&Part>, env: &Env, ctx: &WalkCtx<'_>) -> bool {
-    let reads = |var: &Arc<str>| {
-        let search =
-            || super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs);
-        match part {
-            Some(part) => part.reads(var, search),
-            None => search(),
-        }
+fn assigns_nothing(
+    node: &Expr,
+    part: Option<&Part>,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> bool {
+    let has_no_value = |var: &&Arc<str>| !env.contains_key(var);
+    let is_read = |var: &&Arc<str>| {
+        super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs)
     };
-    ctx.phase == Phase::Init
-        && !ctx.side_effects.get()
-        && !super::once::any_place()
-        && !(ctx.vars.iter()).any(|var| !env.contains_key(var) && reads(var))
+    match run.universals {
+        _ if super::once::any_place() => false,
+        Universals::Conjunctions => false,
+        Universals::Asked => match part {
+            Some(part) => !part
+                .read_variables(|| ctx.vars.iter().filter(is_read).cloned().collect())
+                .iter()
+                .any(|var| has_no_value(&var)),
+            None => !ctx
+                .vars
+                .iter()
+                .filter(has_no_value)
+                .any(|var| is_read(&var)),
+        },
+        Universals::Conditions => true,
+    }
 }
 
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC

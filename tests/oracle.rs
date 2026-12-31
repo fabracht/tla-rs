@@ -1345,9 +1345,27 @@ fn test_walker_walks_on_once_after_a_universal_condition_of_init() {
     );
 }
 
+/// What follows a condition of `Init` is walked for each way the condition holds when it can have
+/// another value each time: TLC takes 8 random numbers here. Walker only.
+#[test]
+fn test_walker_takes_a_random_element_for_each_way_a_universal_holds() {
+    if inference_engine_selected() {
+        return;
+    }
+    let result = check_definitions(
+        "Init == x = 0 /\\ (\\A i \\in 1..3 : (x = 0 \\/ i > 0)) /\\ y = RandomElement(1..1000000)\n\
+         Next == UNCHANGED <<x, y>>",
+    );
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 8),
+        "{result:?}"
+    );
+}
+
 /// The result for a module with the variables `x` and `y` and these definitions.
 fn check_definitions(definitions: &str) -> CheckResult {
-    let spec = format!("---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n{definitions}\n====");
+    let spec =
+        format!("---- MODULE M ----\nEXTENDS Naturals, TLC\nVARIABLES x, y\n{definitions}\n====");
     let config = CheckerConfig {
         use_inference_engine: inference_engine_selected(),
         ..Default::default()
