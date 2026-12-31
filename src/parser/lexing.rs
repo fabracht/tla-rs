@@ -318,12 +318,7 @@ impl Parser {
         let Some(module) = self.module_name.clone() else {
             return BTreeSet::new();
         };
-        let native = super::standard_text::native_definitions(
-            &module,
-            &self.tokens,
-            &self.nested_module_bounds,
-            imported,
-        );
+        let native = super::standard_text::native_definitions(&module, self, imported);
         if native.tokens.is_empty() {
             return BTreeSet::new();
         }

@@ -27,7 +27,7 @@ pub(crate) const STANDARD_SOURCES: [(&str, &str); 6] = [
 
 /// The definitions of these modules that earlier releases of TLC, or the modules of the book
 /// "Specifying Systems", write in another way.
-pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 4] = [
+pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 5] = [
     ("Naturals", "a-b == {a, b}\na*b == {a, b}"),
     (
         "Naturals",
@@ -37,6 +37,7 @@ pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 4] = [
         "Integers",
         include_str!("standard_modules/book/Integers.tla"),
     ),
+    ("Bags", include_str!("standard_modules/book/Bags.tla")),
     ("Sequences", "Tail(s) == [i \\in 1..(Len(s)-1) |-> s[i+1]]"),
 ];
 

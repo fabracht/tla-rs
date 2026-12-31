@@ -28,7 +28,7 @@ const STANDARD: [(&str, &str); 6] = [
 ];
 
 /// The modules of the book "Specifying Systems", without their comments.
-const BOOK: [(&str, &str); 4] = [
+const BOOK: [(&str, &str); 5] = [
     (
         "Naturals",
         include_str!("../src/standard_modules/book/Naturals.tla"),
@@ -44,6 +44,10 @@ const BOOK: [(&str, &str); 4] = [
     (
         "Peano",
         include_str!("../src/standard_modules/book/Peano.tla"),
+    ),
+    (
+        "Bags",
+        include_str!("../src/standard_modules/book/Bags.tla"),
     ),
 ];
 
@@ -393,10 +397,7 @@ fn the_modules_of_the_book_are_the_standard_ones() {
         &modules,
         "EXTENDS Naturals",
         "2 + 3 = 5 /\\ Nat = {3}",
-        &[(
-            "Naturals",
-            "`%`, `*`, `+`, `-`, `..`, `<`, `>`, `^`, `\\div`, `\\geq`, `\\leq`",
-        )],
+        &[("Naturals", "`*`, `+`, `-`, `..`, `^`, `\\div`, `\\leq`")],
     );
 }
 
@@ -429,18 +430,18 @@ fn a_symbol_that_cannot_be_redefined_stays_native_with_a_warning() {
             vec![("Naturals", "`..`")],
         ),
         (
-            "own_plus_and_what_uses_it",
+            "own_plus",
             vec![("Naturals", plus.as_str())],
             EXTENDS_ALL,
             USES_ALL,
-            vec![("Naturals", "`+`, `-`")],
+            vec![("Naturals", "`+`")],
         ),
         (
             "own_local",
             vec![("Naturals", local.as_str())],
             "EXTENDS Naturals",
             "2 * 3 = 6",
-            vec![("Naturals", "`+`, `-`")],
+            vec![("Naturals", "`+`")],
         ),
         (
             "own_of_an_extended_module",
@@ -505,6 +506,112 @@ fn a_symbol_that_cannot_be_redefined_stays_native_with_a_warning() {
         "EXTENDS Naturals",
         "Bar = 3",
         "parse error in module Arith",
+    );
+}
+
+/// The number of the sub-bags of a bag of 12 elements takes the definition of the standard module
+/// seconds, and the one of the book cannot be evaluated.
+const MANY_BAGS: &str = "Cardinality(SubBag(SetToBag(1..12))) = 4096";
+
+/// TLC passes every one of these but for the book's `SubBag`, whose text it cannot evaluate either.
+#[test]
+fn a_standard_definition_can_have_other_names_and_parentheses() {
+    let parentheses = changed_body(
+        "FiniteSets",
+        "CS[T \\ {CHOOSE x : x \\in T}]",
+        "(CS[(T \\ ({CHOOSE x : (x \\in T)}))])",
+    );
+    let parameter = changed_body(
+        "Sequences",
+        "Len(s) == CHOOSE n \\in Nat : DOMAIN s = 1..n",
+        "Len(seq) == CHOOSE length \\in Nat : DOMAIN seq = 1..length",
+    );
+    let bound = changed_body("FiniteSets", "seq", "listed");
+    let function = changed_body("FiniteSets", "CS", "Count");
+    let helper = changed_body("Bags", "DSum", "Total");
+    let book_bags = body(BOOK[4].1);
+    let book_sequences = changed_body("Sequences", "CASE s # << >> -> ", "");
+    for (name, module, text) in [
+        ("parentheses", "FiniteSets", parentheses),
+        ("parameter", "Sequences", parameter),
+        ("bound", "FiniteSets", bound),
+        ("let_function", "FiniteSets", function),
+        ("helper", "Bags", helper),
+        ("book_bags", "Bags", book_bags),
+        ("book_sequences", "Sequences", book_sequences),
+        (
+            "book_finite_sets",
+            "FiniteSets",
+            standard_body("FiniteSets"),
+        ),
+    ] {
+        for (kind, added) in [("whole", ""), ("added", "Foo == 7")] {
+            let text = format!("{text}\n{added}");
+            let invariant = format!("{USES_ALL} /\\ {MANY_BAGS} /\\ IsFiniteSet({{1}})");
+            let name = format!("{name}_{kind}");
+            assert_warns(&name, &[(module, &text)], EXTENDS_ALL, &invariant, &[]);
+        }
+    }
+}
+
+/// TLC passes this: an operator that the cfg replaces in the specification leaves the other
+/// definitions of the module the standard ones.
+#[test]
+fn a_standard_definition_stays_native_when_the_cfg_replaces_an_operator_it_uses() {
+    let sequences = format!("{}\nFoo == 7", standard_body("Sequences"));
+    let folder = folder(
+        "replaced",
+        &[("Sequences", &sequences)],
+        "EXTENDS Integers, Sequences\nNine(s) == 9",
+        "Len(<<1>>) = 9 /\\ Append(<<1>>, 2) = <<1, 2>> /\\ Foo = 7",
+    );
+    let cfg = "CONSTANT Len <- Nine\nINIT Init\nNEXT Next\nINVARIANT Inv\n";
+    std::fs::write(folder.0.join("Spec.cfg"), cfg).unwrap();
+    for engine in ["walker", "inference"] {
+        let (status, text) = folder.run(engine, &[]);
+        assert_eq!(status, Some(0), "{engine}: {text}");
+    }
+}
+
+/// `FiniteSets` and `Sequences` of the farsite specification in the tlaplus repository, which a
+/// tool wrote with more parentheses, and the module that they extend. TLC passes both.
+#[test]
+fn the_standard_modules_of_farsite_are_read() {
+    let finite_sets = r"EXTENDS Stubs,Naturals,Sequences
+(*Defn*)IsFiniteSet(S)==
+  \E seq \in Seq(S):(\A s \in S:(\E n \in 1..Len(seq):seq[n]=s))
+
+(*Defn*)Cardinality(S)==
+  LET
+    (*Defn*)CS[T \in SUBSET S]==IF T={}THEN 0 ELSE 1+CS[(T \ {CHOOSE x:x \in T})]
+  IN
+    CS[S]";
+    let sequences = r"EXTENDS Stubs,Naturals
+(*Defn*)Seq(S)==UNION{[1..n->S]:n \in Nat}
+(*Defn*)BSeq(s,n)==UNION{[1..i->s]:i \in 0..n}
+(*Defn*)Len(s)==CHOOSE n \in Nat:DOMAIN s=(1..n)
+(*Defn*)s \o t==
+  [i \in 1..(Len(s)+Len(t))|->IF i \leq Len(s)THEN s[i]ELSE t[(i-Len(s))]]
+(*Defn*)Append(s,e)==[i \in 1..(Len(s)+1)|->IF i \leq Len(s)THEN s[i]ELSE e]
+(*Defn*)Head(s)==s[1]
+(*Defn*)Tail(s)==[i \in 1..(Len(s)-1)|->s[(i+1)]]
+(*Defn*)SubSeq(s,m,n)==[i \in 1..(1+n-m)|->s[(i+m-1)]]";
+    let stubs = ("Stubs", "Bool == {TRUE,FALSE}\nBoolean == Bool");
+    assert_warns(
+        "farsite_finite_sets",
+        &[("FiniteSets", finite_sets), stubs],
+        "EXTENDS Integers, FiniteSets",
+        "Cardinality({1, 2}) = 2 /\\ IsFiniteSet({1}) /\\ Boolean = {TRUE, FALSE}",
+        &[],
+    );
+    assert_warns(
+        "farsite_sequences",
+        &[("Sequences", sequences), stubs],
+        "EXTENDS Integers, Sequences",
+        "Len(<<1>>) = 1 /\\ <<1>> \\o <<2>> = Append(<<1>>, 2) /\\ Tail(<<3, 4>>) = <<4>> \
+         /\\ SubSeq(<<1, 2, 3>>, 2, 3) = <<2, 3>> /\\ <<1>> \\in Seq({1}) \
+         /\\ BSeq({1}, 1) = {<<>>, <<1>>}",
+        &[],
     );
 }
 
