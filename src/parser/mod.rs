@@ -13,7 +13,7 @@ pub(crate) use self::constant_level::can_branch;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;
-pub(crate) use self::standard_text::is_standard_text;
+pub(crate) use self::standard_text::standard_text_imports;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

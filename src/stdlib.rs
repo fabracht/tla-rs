@@ -25,10 +25,30 @@ pub(crate) const STANDARD_SOURCES: [(&str, &str); 6] = [
     ("Bags", include_str!("standard_modules/Bags.tla")),
 ];
 
-/// The definitions of these modules that earlier releases of TLC write in another way.
-pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 2] = [
+/// The definitions of these modules that earlier releases of TLC, or the modules of the book
+/// "Specifying Systems", write in another way.
+pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 4] = [
     ("Naturals", "a-b == {a, b}\na*b == {a, b}"),
+    (
+        "Naturals",
+        include_str!("standard_modules/book/Naturals.tla"),
+    ),
+    (
+        "Integers",
+        include_str!("standard_modules/book/Integers.tla"),
+    ),
     ("Sequences", "Tail(s) == [i \\in 1..(Len(s)-1) |-> s[i+1]]"),
+];
+
+/// The modules of the book "Specifying Systems" that define the numbers for its `Naturals` and
+/// `Integers`. They are user modules: only a `Naturals` or `Integers` that uses exactly these is
+/// the standard one.
+pub(crate) const BOOK_SOURCES: [(&str, &str); 2] = [
+    (
+        "ProtoReals",
+        include_str!("standard_modules/book/ProtoReals.tla"),
+    ),
+    ("Peano", include_str!("standard_modules/book/Peano.tla")),
 ];
 
 /// Whether `name` is a module whose operators are native, all or, for a [`native_part`], some.
@@ -57,15 +77,20 @@ pub(crate) fn base_module(name: &str) -> &str {
         .map_or(name, |(module, _)| module)
 }
 
+/// Whether `name` is that of a [`native_part`], which no module writes.
+pub(crate) fn is_native_part(name: &str) -> bool {
+    base_module(name) != name
+}
+
 /// Whether importing the standard module `module` gives the operator with the key `operator`
 /// that the standard module `writer` defines.
 pub(crate) fn gives(module: &str, writer: &str, operator: &str) -> bool {
-    match module.split_once(NATIVE_PART) {
-        Some((module, operators)) => {
-            module == writer && operators.split(' ').any(|defined| defined == operator)
-        }
-        None => writer == module || (writer == "Naturals" && module == "Integers"),
-    }
+    let (module, operators) = match module.split_once(NATIVE_PART) {
+        Some((module, operators)) => (module, Some(operators)),
+        None => (module, None),
+    };
+    (writer == module || (writer == "Naturals" && module == "Integers"))
+        && operators.is_none_or(|given| given.split(' ').any(|defined| defined == operator))
 }
 
 /// The standard modules that the standard module `name` extends or instances, which

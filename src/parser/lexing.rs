@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, Selection, Spec};
-use crate::lexer::{Lexer, Token, builtin_operator};
+use crate::lexer::{Lexer, Token};
 use crate::source::Source;
 use crate::span::{Span, Spanned};
 
@@ -308,10 +308,9 @@ impl Parser {
             super::standard_names::used_standard(&self.tokens, &self.nested_module_bounds);
     }
 
-    /// Leaves out the definitions of a module named like a standard one that are word for word
-    /// those of the standard module, where the module sees none of the `imported` operators in
-    /// them, and extends the part of the standard module that has them instead. Returns the
-    /// standard operators that they use.
+    /// Leaves out the [`super::standard_text::NativeDefinitions`] of a module named like a standard
+    /// one, which sees the `imported` operators, and extends the part of the standard module that
+    /// has them instead. Returns the standard operators that they use.
     pub(super) fn leave_native_definitions(
         &mut self,
         imported: &BTreeSet<Arc<str>>,
@@ -325,19 +324,21 @@ impl Parser {
             &self.nested_module_bounds,
             imported,
         );
-        if native.operators.is_empty() {
+        if native.tokens.is_empty() {
             return BTreeSet::new();
         }
-        self.extends
-            .push(crate::stdlib::native_part(&module, &native.operators));
-        let mut used = BTreeSet::new();
-        for range in native.tokens.into_iter().rev() {
-            let left_out = self.tokens.drain(range);
-            used.extend(left_out.filter_map(|token| Some(builtin_operator(&token.value)?.0)));
+        if !native.operators.is_empty() {
+            self.extends
+                .push(crate::stdlib::native_part(&module, &native.operators));
         }
+        for range in native.tokens.into_iter().rev() {
+            self.tokens.drain(range);
+        }
+        self.written_names.native_symbols = native.own_symbols;
+        self.written_names.native_instances = native.instances;
         self.has_side_effect = writes_side_effect(&self.tokens);
         self.chooses_at_random = writes_random_choice(&self.tokens);
-        used
+        native.used
     }
 
     /// Whether `module` is a standard module that no file takes the place of.
