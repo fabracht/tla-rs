@@ -1,4 +1,5 @@
-//! What the walker works out about the parts of an action, kept for one model-checking run.
+//! What the walker and the evaluator work out about the parts of an action, an invariant or a
+//! property, kept for one model-checking run.
 //!
 //! Walking `Next` replaces the parameters of each operator it calls by the arguments, the
 //! names of each `LET` by their definitions, and asks of every part whether it primes a
