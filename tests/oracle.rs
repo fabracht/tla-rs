@@ -1324,6 +1324,57 @@ fn test_walker_hoists_guard_with_recursive_operator() {
     );
 }
 
+/// A `\A` of `Init` that reads no variable without a value gives none of them one, so it is
+/// evaluated as a condition: before the first assignment (`Guard`), and when it reads `f`, which
+/// has its value, and not `y`, which has none. Walked, each would branch O(2^22). Walker only.
+#[test]
+fn test_walker_evaluates_a_universal_condition_of_init() {
+    if inference_engine_selected() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let result = check_spec_file_allow_deadlock(Path::new("test_cases/walker/cliff_init.tla"));
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+        "cliff_init.tla has 2 states, got: {result:?}"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "a condition of Init must not branch; took {elapsed:?}"
+    );
+}
+
+/// A `\A` of `Init` that reads a variable without a value can give it one, through a `\/`, a
+/// parameter, a `LET` or a recursive operator, and is walked. The values are TLC's.
+#[test]
+fn test_universal_of_init_assigns() {
+    for init in [
+        r"\A i \in {3} : (x = 1 \/ y = i)",
+        r"\A i \in {3} : (x = 0 /\ y = i)",
+        r"Each(LAMBDA n : y = n)",
+        r"LET v == y IN \A i \in {3} : v = i",
+        r"\A i \in {3} : Down(i)",
+    ] {
+        let spec = format!(
+            "---- MODULE Assigns ----\nEXTENDS Naturals\nVARIABLES x, y\n\
+             Each(P(_)) == \\A i \\in {{3}} : P(i)\n\
+             RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN y = 3 ELSE Down(n - 1)\n\
+             Init == x = 0 /\\ {init}\nNext == UNCHANGED <<x, y>>\nInv == y = 3\n===="
+        );
+        let spec = parse(&spec).expect("the spec parses");
+        let config = CheckerConfig {
+            use_inference_engine: inference_engine_selected(),
+            ..Default::default()
+        };
+        let result = check(&spec, &Env::new(), &config);
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "{init}: {result:?}"
+        );
+    }
+}
+
 /// A cliff guard followed by a side effect: TLC evaluates the constant `Guard`
 /// once before the search and uses its value, so its `\/` under the wide `\A`
 /// is not walked even though `TLCSet` follows it (#345). Walker only.

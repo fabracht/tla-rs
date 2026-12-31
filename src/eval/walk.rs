@@ -557,7 +557,10 @@ fn walk_inner(
             Some(part) => part.primes(|| contains_prime_ref(node, ctx.defs)),
             None => contains_prime_ref(node, ctx.defs),
         };
-    let is_branching = matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _));
+    let is_branching = matches!(
+        node,
+        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::Forall(_, _, _)
+    );
     let holds_argument = || {
         (ctx.side_effects.get() || super::once::any_place())
             && !rest_is_condition(env, ctx)
@@ -590,7 +593,7 @@ fn walk_inner(
     }
     if is_branching
         && !walks_primeless
-        && every_variable_assigned(env, ctx)
+        && (every_variable_assigned(env, ctx) || assigns_nothing(node, env, ctx))
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
                 && !branch_runs_side_effect(node, cont, ctx)))
@@ -1015,6 +1018,24 @@ fn walk_unevaluated(
 /// action is a condition TLC evaluates as an ordinary boolean.
 fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
     (ctx.vars.iter()).all(|var| env.contains_key(&ctx.key_for(var)))
+}
+
+/// Whether `node`, a `\A` of an initial predicate, reads only variables that have a value on
+/// this branch. It gives no variable one then, so it is a condition: walked, it would branch at
+/// each `\/` for each element.
+fn assigns_nothing(node: &Expr, env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    let is_condition = || {
+        let unassigned: Vec<Arc<str>> = (ctx.vars.iter())
+            .filter(|var| !env.contains_key(var))
+            .cloned()
+            .collect();
+        !super::ast_utils::reads_variables(node, &unassigned, ctx.defs)
+    };
+    ctx.phase == Phase::Init
+        && matches!(node, Expr::Forall(..))
+        && !ctx.side_effects.get()
+        && !super::once::any_place()
+        && is_condition()
 }
 
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC
