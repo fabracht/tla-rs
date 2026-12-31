@@ -24,12 +24,23 @@ fn run_with(
     body: &str,
     args: &[&str],
 ) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
-    std::fs::create_dir_all(&dir).unwrap();
     let root = format!(
         "---- MODULE Root ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nVARIABLE x\n\
          RECURSIVE Nest(_)\nNest(n) == IF n = 0 THEN 0 ELSE <<Nest(n - 1)>>\n{body}\n====\n"
     );
+    run_root(directive, name, engine, &root, args)
+}
+
+/// [`run_with`] for the whole text of the module.
+fn run_root(
+    directive: &str,
+    name: &str,
+    engine: &str,
+    root: &str,
+    args: &[&str],
+) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Root.tla"), root).unwrap();
     let cfg = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n{directive}\n");
     std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
@@ -974,5 +985,110 @@ fn a_nested_abstract_module_uses_what_a_replacement_reads() {
             let (code, text) = run_with(cfg, &name, engine, &body, &args);
             assert_eq!(code, Some(expected), "{name} {engine}: {text}");
         }
+    }
+}
+
+/// A definition around a nested abstract module is no constant of it: the variables that the
+/// definition reads count, however the module around has it and whatever kind it is.
+#[test]
+fn a_nested_abstract_module_uses_what_a_definition_around_it_reads() {
+    let leaf = "---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nPlus(a) == a + d";
+    for (kind, definition, next) in [
+        ("boolean", "Op == {v} = 99", "Op"),
+        ("same_value", "Op == {v} \\div 9", "Op = 99"),
+        (
+            "parameter",
+            "By(a) == a + {v}\nOp(a) == By(a)",
+            "Op(1) = 99",
+        ),
+        ("infix", "a ++ b == a + b + {v}", "1 ++ 2 = 99"),
+        (
+            "recursive",
+            "RECURSIVE Op(_)\nOp(n) == IF n = 0 THEN {v} ELSE Op(n - 1)",
+            "Op(2) = 99",
+        ),
+        (
+            "takes_operator",
+            "Op(F(_), a) == F(a) + {v}\nSame(a) == a",
+            "Op(Same, 1) = 99",
+        ),
+        ("operator_argument", "Op(a) == a + {v}", "Ap(Op, 1) = 99"),
+        ("action", "Op == {v}' = {v} + 7", "Op"),
+        (
+            "instance",
+            "J == INSTANCE Leaf WITH d <- {v}",
+            "J!Plus(1) = 99",
+        ),
+        (
+            "local_instance",
+            "LOCAL K == INSTANCE Leaf WITH d <- {v}\nOp == K!Plus(1)",
+            "Op = 99",
+        ),
+    ] {
+        let over = |variable: &str| definition.replace("{v}", variable);
+        let inner = format!(
+            "---- MODULE Inner ----\nAp(F(_), a) == F(a)\nInit == TRUE\nNext == {next}\n====\n\
+             I == INSTANCE Inner"
+        );
+        let written = format!("VARIABLE z\n{}", over("z"));
+        let instanced = format!("VARIABLE y\n{}", over("y"));
+        let instance = "INSTANCE Outer WITH y <- z";
+        for (place, extends, around, module) in [
+            ("written", "", format!("{written}\n{inner}"), String::new()),
+            ("extended", ", Outer", inner.clone(), written.clone()),
+            (
+                "there",
+                ", Outer",
+                String::new(),
+                format!("{written}\n{inner}"),
+            ),
+            (
+                "unnamed",
+                "",
+                format!("VARIABLE z\n{instance}\n{inner}"),
+                instanced.clone(),
+            ),
+            (
+                "local",
+                "",
+                format!("VARIABLE z\nLOCAL {instance}\n{inner}"),
+                instanced,
+            ),
+        ] {
+            for (step, expected) in [
+                ("x' = x /\\ z' = 1 - z", PROPERTY_VIOLATED),
+                ("x' = 1 - x /\\ z' = z", HOLDS),
+            ] {
+                let name = format!("around_{place}_{kind}_{expected}");
+                let root = format!(
+                    "---- MODULE Root ----\nEXTENDS Naturals{extends}\nVARIABLE x\n{around}\n\
+                     Init == x = 1 /\\ z = 0\nNext == {step}\nInv == TRUE\n====\n\
+                     ---- MODULE Outer ----\nEXTENDS Naturals\n{module}\n====\n{leaf}\n====\n"
+                );
+                for engine in ENGINES {
+                    let args = ["--check-refinement", "I"];
+                    let (code, text) = run_root("", &name, engine, &root, &args);
+                    assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+                }
+            }
+        }
+    }
+}
+
+/// The message about a constant that is an infix operator names it as the module writes it.
+#[test]
+fn an_infix_constant_that_reads_the_state_cannot_be_compared() {
+    let body = "VARIABLE z\nG(a, b) == a + b + z\nI == INSTANCE Shape WITH ++ <- G\n\
+                Init == x = 1 /\\ z = 0\nNext == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+                ---- MODULE Shape ----\nEXTENDS Naturals\nCONSTANT _++_\nInit == TRUE\n\
+                Next == 1 ++ 2 = 99";
+    for engine in ENGINES {
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run("infix_constant", engine, body, &args);
+        assert_eq!(code, Some(EVALUATION_FAILS), "{engine}: {text}");
+        assert!(
+            text.contains("changes the constant `++` of the abstract module"),
+            "{engine}: {text}"
+        );
     }
 }

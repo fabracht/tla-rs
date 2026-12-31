@@ -6268,45 +6268,54 @@ struct Instanced<'a> {
 }
 
 impl Instanced<'_> {
-    /// The names that `starts` use of those the module declares or sees of the modules around it,
-    /// directly, through `definitions`, which are those of the module, or through its named
-    /// instances, and the definitions of the root module that the cfg puts in place of others.
-    /// Every other name, such as one of a standard module, reads none of them.
-    fn names_used(&self, starts: Vec<Use>, definitions: &DefinitionMap) -> BTreeSet<Arc<str>> {
+    /// What `starts` use that the module does not define: the names it declares, and the names and
+    /// the operators of instances that it sees around it. A definition is followed, one of the
+    /// module in `definitions`, one of its named instances with what the instance gives its names.
+    /// Every other name, such as one of a standard module, reads nothing.
+    fn uses(&self, starts: Vec<Use>, definitions: &DefinitionMap) -> BTreeSet<Use> {
         let mut pending = starts;
         let mut seen = BTreeSet::new();
-        let mut declared = BTreeSet::new();
+        let mut open = BTreeSet::new();
         while let Some(used) = pending.pop() {
             if !seen.insert(used.clone()) {
                 continue;
             }
-            if let Some(path) = &used.instance {
-                let through = self.uses_through(path, &used.name);
+            let Some(path) = &used.instance else {
+                if let Some((params, body)) = definitions.get(&used.name) {
+                    pending.extend(crate::eval::free_uses(body, params));
+                } else if self.module.vars.contains(&used.name)
+                    || self.module.constants.contains(&used.name)
+                    || self.registry.is_replacement(&used.name)
+                {
+                    open.insert(used);
+                }
+                continue;
+            };
+            if let Some((inst, head)) = self.instance(path) {
+                let through = self.uses_through(inst, head, path, &used.name);
                 let is_bound = |by: &Use| by.instance.is_none() && used.bound.contains(&by.name);
                 pending.extend(through.into_iter().filter(|by| !is_bound(by)));
-            } else if let Some((params, body)) = definitions.get(&used.name) {
-                pending.extend(crate::eval::free_uses(body, params));
-            } else if self.module.vars.contains(&used.name)
-                || self.module.constants.contains(&used.name)
-                || self.registry.is_replacement(&used.name)
-            {
-                declared.insert(used.name);
+            } else if self.module.nested.is_some() {
+                open.insert(used);
             }
         }
-        declared
+        open
     }
 
-    /// What the operator `name` of the instance that the module reaches by `path` uses in the
-    /// module: for each name that the instanced module declares and the operator uses, what the
-    /// `WITH` gives it, or the same name.
-    fn uses_through(&self, path: &Arc<str>, name: &Arc<str>) -> BTreeSet<Use> {
-        let Some((inst, head, is_own)) = self.instance(path) else {
-            return BTreeSet::new();
-        };
-        let Some(module) = self.registry.get(&inst.module_name) else {
-            return BTreeSet::new();
-        };
+    /// What the operator `name` that the module reaches by `path`, which starts from its instance
+    /// `inst` under `head`, uses in the module: for each name that the instanced module declares
+    /// and the operator uses, what the `WITH` gives it, or the same name.
+    fn uses_through(
+        &self,
+        inst: &InstanceDecl,
+        head: &Arc<str>,
+        path: &Arc<str>,
+        name: &Arc<str>,
+    ) -> BTreeSet<Use> {
         let registry = self.registry;
+        let Some(module) = registry.get(&inst.module_name) else {
+            return BTreeSet::new();
+        };
         let alias = registry.nested_use(self.module_name, self.alias, head);
         let instanced = Instanced {
             alias: &alias,
@@ -6319,46 +6328,23 @@ impl Instanced<'_> {
             instance: path[head.len()..].strip_prefix('!').map(Arc::from),
             ..Use::of_name(name, false)
         };
-        let captured = captured_names(self.module);
-        let is_hidden = |name: &Arc<str>| {
-            let own = self.module.vars.iter().chain(&self.module.constants);
-            let mut own = own.chain(self.module.definitions.keys());
-            !is_own && !captured.contains(name) && own.any(|own| own == name)
-        };
-        instanced
-            .names_used(vec![start], &definitions)
-            .into_iter()
-            .flat_map(|declared| {
-                let mut substitutions = inst.substitutions.iter();
-                match substitutions.find(|(target, _)| *target == declared) {
-                    Some((_, with)) => crate::eval::free_uses(with, &inst.params),
-                    None if inst.params.contains(&declared) => BTreeSet::new(),
-                    None => BTreeSet::from([Use::of_name(&declared, false)]),
-                }
-            })
-            .filter(|used| used.instance.is_some() || !is_hidden(&used.name))
+        let used = instanced.uses(vec![start], &definitions);
+        used.iter()
+            .map(|used| substitute_expr(&used.expr(), &inst.substitutions))
+            .flat_map(|given| crate::eval::free_uses(&given, &inst.params))
             .collect()
     }
 
-    /// The named instance that `path` starts from, with its alias, which can be a path itself when
-    /// an unnamed instance brings it in, and whether the module declares it rather than a module
-    /// around it.
-    fn instance(&self, path: &str) -> Option<(&InstanceDecl, &Arc<str>, bool)> {
-        let scope = self.module.nested.as_ref();
-        let extended = scope.into_iter().flat_map(|scope| &scope.extends);
-        let exported = extended
-            .filter_map(|name| self.registry.exported.get(name))
-            .flat_map(|names| &names.instances);
-        let around = scope.into_iter().flat_map(|scope| &scope.instances);
-        let around = around.chain(exported).map(|inst| (inst, false));
-        let own = self.module.instances.iter().map(|inst| (inst, true));
-        own.chain(around)
-            .filter_map(|(inst, is_own)| Some((inst, inst.alias.as_ref()?, is_own)))
-            .filter(|(_, alias, _)| {
+    /// The named instance of the module that `path` starts from, with its alias, which can be a
+    /// path itself when an unnamed instance brings it in.
+    fn instance(&self, path: &str) -> Option<(&InstanceDecl, &Arc<str>)> {
+        let own = self.module.instances.iter();
+        own.filter_map(|inst| Some((inst, inst.alias.as_ref()?)))
+            .filter(|(_, alias)| {
                 let rest = path.strip_prefix(&***alias);
                 rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('!'))
             })
-            .min_by_key(|(_, alias, _)| std::cmp::Reverse(alias.len()))
+            .max_by_key(|(_, alias)| alias.len())
     }
 }
 
@@ -6491,8 +6477,8 @@ pub fn resolve_instance_list(
                     };
                     let predicates = crate::refinement::abstract_predicates(&scoped);
                     let starts = predicates.iter().map(|name| Use::of_name(name, false));
-                    let used = instanced.names_used(starts.collect(), &definitions);
-                    let state = crate::refinement::abstract_state(module, &used);
+                    let used = instanced.uses(starts.collect(), &definitions);
+                    let state = crate::refinement::abstract_state(module, used);
                     abstract_states.insert(alias.clone(), state);
                 }
                 substitutions

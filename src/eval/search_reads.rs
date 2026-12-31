@@ -510,6 +510,17 @@ impl Use {
         }
     }
 
+    /// The use as an expression, without the arguments of an operator.
+    pub(crate) fn expr(&self) -> Expr {
+        match &self.instance {
+            Some(path) => {
+                let instance = Box::new(Expr::Var(path.clone()));
+                Expr::QualifiedCall(instance, self.name.clone(), Vec::new())
+            }
+            None => Expr::Var(self.name.clone()),
+        }
+    }
+
     /// Whether this is a use of the variable, constant or definition `name`.
     fn names(&self, name: &Arc<str>) -> bool {
         self.instance.is_none() && self.name == *name
