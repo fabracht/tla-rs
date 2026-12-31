@@ -1526,7 +1526,7 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    if let Some(values) = env.values_of(ctx.state_keys).map(|v| v.cloned()).collect() {
+    if let Some(values) = env.all_values_of(ctx.state_keys) {
         run.results.push(Transition {
             state: super::infinite_sets::state_of(ctx.vars, values)?,
             action: run.action.clone(),

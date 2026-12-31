@@ -742,6 +742,16 @@ impl Env {
         })
     }
 
+    /// The value of each of `names`, when they all have one. The vector is kept in a state, so it
+    /// takes no more memory than they need.
+    pub(crate) fn all_values_of(&self, names: &[Arc<str>]) -> Option<Vec<Value>> {
+        let mut values = Vec::with_capacity(names.len());
+        for value in self.values_of(names) {
+            values.push(value?.clone());
+        }
+        Some(values)
+    }
+
     /// Binds `key`, which has no value, to `value`.
     pub(crate) fn bind_new(&mut self, key: Arc<str>, value: Value) {
         debug_assert!(self.position(&key).is_none(), "{key} has a value");
@@ -3227,6 +3237,9 @@ mod tests {
             [Some(5), None, Some(8), Some(0)]
         );
         assert_eq!(env.iter().count(), 7);
+        let all = env.all_values_of(&bound).unwrap();
+        assert_eq!((all.capacity(), all), (6, values));
+        assert!(env.all_values_of(&names(&["x", "none"])).is_none());
     }
 
     #[test]
