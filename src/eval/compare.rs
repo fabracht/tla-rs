@@ -874,6 +874,10 @@ fn is_not_among(member: Option<&Value>, set: &BTreeSet<Value>) -> bool {
 /// that a set asked about once is not read whole.
 const ORDERED_MEMBERS: usize = 32;
 
+/// A set with more members is asked for what they have in common, once it was asked about
+/// before, instead of comparing each of them with the value.
+const SCANNED_MEMBERS: usize = 16;
+
 /// The first member of `set` that `value`, which is not in it, cannot be compared
 /// with. The members are compared with `value` one by one only when there are few,
 /// or when neither their order nor what all of them have in common decides it.
@@ -886,13 +890,13 @@ fn incomparable_member<'a>(value: &Value, set: &'a Arc<BTreeSet<Value>>) -> Opti
         Some(Some(false)) => None,
         Some(Some(true)) => set.first(),
         _ if set.len() <= FEW_MEMBERS => set.iter().find(incomparable),
+        _ if set.len() > SCANNED_MEMBERS && all_comparable_once_asked(set, value) => None,
         _ if set.len() <= ORDERED_MEMBERS
             && !matches!(value, Value::Set(_))
             && set.iter().all(|member| holds_a_difference(member, value)) =>
         {
             None
         }
-        _ if set.len() > ORDERED_MEMBERS && all_comparable_once_asked(set, value) => None,
         _ => match (value, set.first(), set.last()) {
             (Value::Tuple(parts), Some(Value::Tuple(_)), Some(Value::Tuple(_)))
                 if set.len() > ORDERED_MEMBERS =>
@@ -1273,6 +1277,24 @@ mod tests {
                 assert!(compared < 100, "{compared} comparisons");
             }
         }
+    }
+
+    /// A set of 17 to 32 members compares each of them with the first value asked about, and
+    /// none with the next ones.
+    #[test]
+    fn a_small_set_is_searched_for_the_first_value_only() {
+        let edge = |n: i64| {
+            pair(
+                pair(text("a"), Value::Int(n)),
+                pair(text("b"), Value::Int(n)),
+            )
+        };
+        let set = Value::set((1..=20).map(edge).collect());
+        let compared =
+            |n: i64| comparisons_of(|| assert!(!value_contains(&set, &edge(n)).unwrap()));
+        assert!(compared(100) >= 20);
+        assert_eq!((101..110).map(compared).sum::<usize>(), 0);
+        assert!(value_contains(&set, &Value::Int(1)).is_err());
     }
 
     fn choices() -> Vec<Value> {
