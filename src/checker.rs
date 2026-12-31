@@ -1258,11 +1258,11 @@ pub(crate) fn load_instances(
                 eprintln!("  Resolved {} instance(s)", total);
             }
             let varying = varying_let_instances(&instances, &resolution, spec, spec_path);
-            let (static_instances, param_instances, instance_vars) = resolution;
+            let (static_instances, param_instances, abstract_states) = resolution;
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
             crate::eval::set_varying_instances(varying);
-            crate::eval::set_resolved_instance_vars(instance_vars);
+            crate::eval::set_resolved_abstract_states(abstract_states);
             crate::scopes::load_renamed_instances(spec, defs);
             let written = defs.values().map(|(_, body)| body.as_ref());
             let run = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
@@ -1961,7 +1961,7 @@ fn check_prepared(
                         .to_string(),
                 ));
             }
-            match crate::refinement::RefinementSpec::resolve(alias, spec) {
+            match crate::refinement::RefinementSpec::resolve(alias, spec, &defs) {
                 Ok(resolved) => Some(resolved),
                 Err(message) => {
                     return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(

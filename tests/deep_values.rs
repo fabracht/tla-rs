@@ -7,6 +7,7 @@ const HOLDS: i32 = 0;
 const INVARIANT_VIOLATED: i32 = 12;
 const PROPERTY_VIOLATED: i32 = 13;
 const EVALUATION_FAILS: i32 = 75;
+const CONFIGURATION_REFUSED: i32 = 151;
 
 const ENGINES: [&str; 2] = ["walker", "inference"];
 
@@ -416,6 +417,7 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
     for (name, module, with, expected) in [
         ("own", "Next == y' = 2", "1", HOLDS),
         ("given", "Next == y' = y + 1", "x \\div 3 + 1", HOLDS),
+        ("other_next", "Next == y' = 2\nT_Next == x' = x", "1", HOLDS),
         ("aside", "Even == x % 2 = 0\nNext == y' = 2", "1", HOLDS),
         ("standard", "Next == y' = Len(<<y, y>>)", "1", HOLDS),
         ("changes", "Next == y' = 5", "x", PROPERTY_VIOLATED),
@@ -509,6 +511,139 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
         let args = ["--check-refinement", "I"];
         let (code, text) = run(&format!("nested_by_{by}"), "walker", &body, &args);
         assert_eq!(code, Some(expected), "{by}: {text}");
+    }
+}
+
+/// A step that changes the value the instance gives a constant of the abstract module is no
+/// stuttering one (#905).
+#[test]
+fn a_step_changes_a_constant_of_the_abstract_module() {
+    let step = "Init == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE";
+    let one = "CONSTANT c\nInit == TRUE\nNext == c = 99";
+    let operator = "CONSTANT F(_)\nInit == TRUE\nNext == F(1) = 99";
+    for (name, module, before, after, expected) in [
+        ("by_name", one, "c == x + 5", "", PROPERTY_VIOLATED),
+        ("given", one, "", " WITH c <- x + 5", PROPERTY_VIOLATED),
+        (
+            "through",
+            one,
+            "D == x\nE == D + 5",
+            " WITH c <- E",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "level",
+            one,
+            "",
+            " WITH c <- TLCGet(\"level\")",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "enabled",
+            one,
+            "",
+            " WITH c <- IF ENABLED (x < 3 /\\ x' = x) THEN 1 ELSE 2",
+            PROPERTY_VIOLATED,
+        ),
+        ("same_value", one, "", " WITH c <- x \\div 5", HOLDS),
+        ("fixed", one, "c == 5", "", HOLDS),
+        ("random", one, "c == RandomElement(1..9)", "", HOLDS),
+        ("primed", one, "", " WITH c <- x'", EVALUATION_FAILS),
+        (
+            "operator",
+            operator,
+            "G(a) == a + x",
+            " WITH F <- G",
+            EVALUATION_FAILS,
+        ),
+        (
+            "fixed_operator",
+            operator,
+            "G(a) == a + 1",
+            " WITH F <- G",
+            HOLDS,
+        ),
+    ] {
+        let body = format!(
+            "{before}\nI == INSTANCE Shape{after}\n{step}\n====\n\
+             ---- MODULE Shape ----\nEXTENDS Naturals\n{module}"
+        );
+        let args = ["--check-refinement", "I"];
+        for engine in ENGINES {
+            let (code, text) = run(&format!("constant_{name}"), engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// A constant of an abstract module nested in the spec can stand for a variable that the spec
+/// declares after it, and one that does not change makes no step a violation (#905).
+#[test]
+fn a_step_changes_a_constant_of_a_nested_abstract_module() {
+    for (name, declared, with, step, expected) in [
+        ("later", "VARIABLE c", "", "c' = c + 1", PROPERTY_VIOLATED),
+        ("kept", "VARIABLE c", "", "c' = c", HOLDS),
+        (
+            "same_value",
+            "VARIABLE c",
+            " WITH c <- x \\div 5",
+            "c' = c + 1",
+            HOLDS,
+        ),
+    ] {
+        let body = format!(
+            "---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99\n====\n{declared}\n\
+             I == INSTANCE Shape{with}\nInit == x = 1 /\\ c = 1\n\
+             Next == x < 3 /\\ x' = x + 1 /\\ {step}\nInv == TRUE"
+        );
+        let args = ["--check-refinement", "I"];
+        for engine in ENGINES {
+            let (code, text) = run(&format!("nested_constant_{name}"), engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// The abstract `Init` and `Next` can have a prefix that ends in `_`, and two of either are
+/// refused (#906).
+#[test]
+fn an_abstract_module_has_one_init_and_next_with_a_prefix() {
+    for (name, module, expected) in [
+        ("one", "T_Init == y = 1\nT_Next == y' = y + 1", HOLDS),
+        (
+            "longer",
+            "Ab_1_Init == y = 1\nAb_1_Next == y' = y + 1",
+            HOLDS,
+        ),
+        (
+            "violated",
+            "T_Init == y = 1\nT_Next == y' = y + 2",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "exact",
+            "T_Init == y = 7\nInit == y = 1\nT_Next == y' = 7\nNext == y' = y + 1",
+            HOLDS,
+        ),
+        (
+            "two_init",
+            "T_Init == y = 1\nU_Init == y = 1\nT_Next == y' = y + 1",
+            CONFIGURATION_REFUSED,
+        ),
+        (
+            "two_next",
+            "T_Init == y = 1\nT_Next == y' = y + 1\nTNext == y' = y + 1",
+            CONFIGURATION_REFUSED,
+        ),
+    ] {
+        let body = format!(
+            "I == INSTANCE Counter WITH y <- x\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\n====\n\
+             ---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE y\n{module}"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("prefix_{name}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{name}: {text}");
     }
 }
 

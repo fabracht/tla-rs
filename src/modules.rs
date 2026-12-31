@@ -5858,11 +5858,11 @@ fn substitute_definitions(
         .collect()
 }
 
-type InstanceVars = BTreeMap<Arc<str>, Vec<Arc<str>>>;
+type AbstractStates = BTreeMap<Arc<str>, crate::refinement::AbstractState>;
 pub type InstanceResolution = (
     BTreeMap<Arc<str>, Definitions>,
     ParameterizedInstances,
-    InstanceVars,
+    AbstractStates,
 );
 
 /// The substitutions of `paths` for the instances of the module around it that
@@ -6260,7 +6260,7 @@ pub fn resolve_instance_list(
 ) -> std::result::Result<InstanceResolution, ModuleError> {
     let mut resolved = BTreeMap::new();
     let mut parameterized = BTreeMap::new();
-    let mut instance_vars = BTreeMap::new();
+    let mut abstract_states = BTreeMap::new();
     let no_interface = InstanceInterface::default();
 
     for inst in instances {
@@ -6362,8 +6362,7 @@ pub fn resolve_instance_list(
                     () if !registry.has_random_choice() => None,
                     () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
                 };
-                let observed =
-                    crate::refinement::observed_variables(module, &scoped, &inst.substitutions);
+                let state = crate::refinement::abstract_state(module, &scoped);
                 substitutions
                     .extend(own_choices.map(|place| (crate::ast::INSTANCE_NAME.into(), place)));
                 let mut substituted = apply_instance_substitutions(
@@ -6380,7 +6379,7 @@ pub fn resolve_instance_list(
                 );
                 substituted.extend(standard);
                 resolved.insert(alias.clone(), substituted);
-                instance_vars.insert(alias, observed);
+                abstract_states.insert(alias, state);
             } else {
                 let mut module_defs: Definitions = scope_definitions(
                     &alias,
@@ -6438,7 +6437,7 @@ pub fn resolve_instance_list(
         }
     }
 
-    Ok((resolved, parameterized, instance_vars))
+    Ok((resolved, parameterized, abstract_states))
 }
 
 #[cfg(test)]
@@ -6796,7 +6795,8 @@ mod tests {
             slash_uses: Default::default(),
         };
 
-        let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();
+        let (resolved, parameterized, abstract_states) =
+            resolve_instances(&spec, &registry).unwrap();
 
         assert_eq!(resolved.len(), 1);
         let s_defs = resolved.get(&Arc::from("S") as &Arc<str>).unwrap();
@@ -6813,8 +6813,11 @@ mod tests {
         );
 
         assert_eq!(
-            instance_vars.get(&Arc::from("S") as &Arc<str>),
-            Some(&Vec::new())
+            abstract_states.get(&Arc::from("S") as &Arc<str>),
+            Some(&crate::refinement::AbstractState {
+                constants: vec![var("N")],
+                ..Default::default()
+            })
         );
 
         assert_eq!(parameterized.len(), 1);
