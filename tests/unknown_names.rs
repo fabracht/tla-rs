@@ -50,7 +50,12 @@ fn a_module_does_not_see_the_names_of_its_importer() {
                  {STILL}\nInv == {uses} = {uses}"
             );
             let modules = [("User", used), ("Given", "CONSTANT c\nValue == c")];
-            let (code, text) = check(name, &modules, &root, "INVARIANT Inv");
+            let (code, text) = check(
+                &format!("importer_{name}"),
+                &modules,
+                &root,
+                "INVARIANT Inv",
+            );
             assert_eq!(code, Some(REFUSED), "{name}: {text}");
             assert!(
                 text.contains("module User: Unknown operator"),
@@ -308,7 +313,7 @@ fn names_known_where_they_stand_are_accepted() {
             "EXTENDS Holder\nVARIABLE x\nInit == x = 0 /\\ y = 0\nNext == UNCHANGED <<x, y>>\n{unit}"
         );
         let cfg = format!("CONSTANT C = 7\n{cfg}");
-        let (code, text) = check(name, &modules, &root, &cfg);
+        let (code, text) = check(&format!("known_{name}"), &modules, &root, &cfg);
         assert_eq!(code, Some(ACCEPTED), "{name}: {text}");
     }
 }
