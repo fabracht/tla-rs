@@ -29,7 +29,8 @@
 //! values is bounded by the size of the spec; the size of one is not, as with the constants
 //! TLC keeps. The values of the expressions the walker makes, which can be many, one for each
 //! call of an operator, have a limit together with what these read ([`MADE_MEMBERS`]), unless
-//! the spec has the expression as well and evaluated it first. A value is dropped when the
+//! the spec has the expression as well and evaluated it first; for the copies of a property that
+//! is quantified over a set none are kept. A value is dropped when the
 //! names it was found for change, so an expression evaluated for ever new values holds none. A
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
@@ -210,6 +211,20 @@ pub(crate) struct ConstantExpressions<'a> {
     enclosing: Option<Run>,
     expansions: Option<Expansions>,
     expressions: PhantomData<&'a Expr>,
+}
+
+impl ConstantExpressions<'_> {
+    /// Drops the values kept so far, which the next evaluations find and keep again. The run
+    /// still knows its expressions, so this costs less than a new one.
+    pub(crate) fn forget_values(&self) {
+        RUN.with(|run| {
+            if let Some(run) = run.borrow_mut().as_mut() {
+                (0..run.constants.len()).for_each(|index| run.forget(index));
+                run.recent.clear();
+                run.kept.clear();
+            }
+        });
+    }
 }
 
 impl Drop for ConstantExpressions<'_> {
@@ -1702,6 +1717,22 @@ mod tests {
                 });
                 assert!(failed.is_err(), "{failed:?}");
             }
+        });
+    }
+
+    #[test]
+    fn forgotten_values_are_found_and_kept_again() {
+        let expr = powerset(var("K"));
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let run = keep_constant_expressions([&expr], &defs);
+        with_state_vars(&[], || {
+            let evaluate =
+                || constant_value(&expr, &mut Env::new(), &defs, |_| numbered(&count)).unwrap();
+            let mut values = vec![evaluate(), evaluate(), evaluate()];
+            run.forget_values();
+            values.extend([evaluate(), evaluate()]);
+            assert_eq!(values, ints(&[1, 2, 2, 3, 3]));
         });
     }
 

@@ -38,7 +38,8 @@ pub(crate) enum Origin {
     Written,
     /// The walker made it from a part of the spec.
     Walked,
-    /// It is a copy of a property for one element, or made from one.
+    /// It is a copy of a property for one element, or made from one. There can be thousands, so
+    /// the values of its constant expressions are not kept.
     Copied,
 }
 
@@ -88,7 +89,8 @@ impl Part {
         primes
     }
 
-    /// Whether a prime is written in the part, which `search` tells the first time.
+    /// Whether a prime is written in the part or in an operator of an instance that it calls,
+    /// which `search` tells the first time.
     pub(super) fn has_prime(&self, search: impl FnOnce() -> bool) -> bool {
         let has_prime = self.has_prime.get().unwrap_or_else(search);
         self.has_prime.set(Some(has_prime));
@@ -300,7 +302,10 @@ fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made
         true
     });
     if is_kept {
-        know_expressions(expressions.iter().copied());
+        let keep_values = expressions
+            .iter()
+            .filter(|(_, origin)| *origin != Origin::Copied);
+        know_expressions(keep_values.copied());
     }
     is_kept
 }
