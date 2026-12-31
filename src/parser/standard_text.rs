@@ -41,7 +41,9 @@ enum Content {
 }
 
 /// A unit of a standard module, and the names in it that tla-rs implements or that are
-/// [`StandardText::helpers`].
+/// [`StandardText::helpers`]. `Len(s) == CHOOSE n \in Nat : DOMAIN s = 1..n` is without its `Nat`:
+/// whatever set that is, the length is the native one or unspecified, where TLC gives the native
+/// one.
 struct KnownUnit {
     content: Content,
     used: BTreeSet<Arc<str>>,
@@ -85,6 +87,7 @@ impl StandardText {
             };
             let reader = UnitReader::of(&parser);
             for unit in units(&parser.tokens) {
+                let is_length = unit.defines.as_deref() == Some("Len");
                 let tokens = &parser.tokens[unit.tokens.clone()];
                 match unit.defines.clone() {
                     Some(name) if !is_implemented(&name) => {
@@ -97,7 +100,10 @@ impl StandardText {
                     _ => {}
                 }
                 let used = tokens.iter().filter_map(|token| operator_key(&token.value));
-                names.push(used.collect());
+                names.push(
+                    used.filter(|name| !(is_length && **name == *"Nat"))
+                        .collect(),
+                );
                 text.units.push(KnownUnit {
                     content: reader.content(&unit, tokens),
                     used: BTreeSet::new(),
@@ -524,33 +530,12 @@ fn defined_key(tokens: &[Spanned<Token>], at: usize) -> Option<Arc<str>> {
         return Some(infix_key("-."));
     }
     let defined = name(value(at)?)?;
-    let after = match value(at + 1)? {
-        Token::LParen | Token::LBracket => after_group(tokens, at + 1)?,
-        _ => at + 1,
-    };
+    let after = super::standard_names::after_group(tokens, at + 1);
     if value(after) == Some(&Token::EqEq) {
         return Some(defined);
     }
     let infix = infix_operator(value(at + 1)?)?;
     (is_name(at + 2) && value(at + 3) == Some(&Token::EqEq)).then_some(infix)
-}
-
-/// The index after the bracket that closes the one at `open`.
-fn after_group(tokens: &[Spanned<Token>], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (at, token) in tokens.iter().enumerate().skip(open) {
-        match token.value {
-            Token::LParen | Token::LBracket => depth += 1,
-            Token::RParen | Token::RBracket => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(at + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn name(token: &Token) -> Option<Arc<str>> {

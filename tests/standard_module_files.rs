@@ -545,13 +545,27 @@ fn a_standard_definition_can_have_other_names_and_parentheses() {
             standard_body("FiniteSets"),
         ),
     ] {
-        for (kind, added) in [("whole", ""), ("added", "Foo == 7")] {
+        for (kind, added, seen) in [("whole", "", "TRUE"), ("added", "Foo == 7", "Foo = 7")] {
             let text = format!("{text}\n{added}");
-            let invariant = format!("{USES_ALL} /\\ {MANY_BAGS} /\\ IsFiniteSet({{1}})");
+            let invariant = format!("{USES_ALL} /\\ {MANY_BAGS} /\\ IsFiniteSet({{1}}) /\\ {seen}");
             let name = format!("{name}_{kind}");
             assert_warns(&name, &[(module, &text)], EXTENDS_ALL, &invariant, &[]);
         }
     }
+}
+
+/// TLC passes this: the length of a sequence that is not in the `Nat` of a file is unspecified and
+/// not an error, and it is the native one.
+#[test]
+fn the_length_of_a_sequence_does_not_depend_on_the_nat_of_a_file() {
+    let naturals = changed_body("Naturals", "Nat       == { }\n", "") + "\nNat == 0..3";
+    assert_warns(
+        "finite_nat",
+        &[("Naturals", &naturals)],
+        "EXTENDS Integers, Sequences, FiniteSets",
+        "Len(<<1, 2, 3, 4, 5>>) = 5 /\\ Append(<<1, 2, 3, 4>>, 5)[5] = 5 /\\ Cardinality(1..6) = 6",
+        &[],
+    );
 }
 
 /// TLC passes this: an operator that the cfg replaces in the specification leaves the other
