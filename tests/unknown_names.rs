@@ -2,13 +2,18 @@
 //! is refused before the run, whatever the importing module calls so.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ACCEPTED: i32 = 0;
 const REFUSED: i32 = 150;
 const STILL: &str = "Init == x = 0\nNext == x' = x";
 
+static RUNS: AtomicUsize = AtomicUsize::new(0);
+
 fn check(name: &str, modules: &[(&str, &str)], root: &str, cfg: &str) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!("tla_unknown_names_{name}"));
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let process = std::process::id();
+    let dir = std::env::temp_dir().join(format!("tla_unknown_names_{process}_{run}_{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     for (module, text) in modules.iter().chain(&[("Root", root)]) {
         let text = format!("---- MODULE {module} ----\n{text}\n====\n");

@@ -164,7 +164,7 @@ fn name_token(token: &mut Token) {
 }
 
 /// Where each nested module is, by the offsets of its header and its end.
-fn module_ranges(bounds: &[NestedModuleBound]) -> Vec<std::ops::Range<u32>> {
+pub(super) fn module_ranges(bounds: &[NestedModuleBound]) -> Vec<std::ops::Range<u32>> {
     let mut open = Vec::new();
     let mut ranges = Vec::new();
     for bound in bounds {

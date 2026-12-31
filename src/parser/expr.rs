@@ -1007,7 +1007,7 @@ impl Parser {
             .iter()
             .find(|instance| instance.alias.as_ref() == Some(alias))?;
         let is_standard = instance.params.is_empty()
-            && crate::stdlib::is_stdlib_module(&instance.module_name)
+            && self.is_standard_module(&instance.module_name)
             && instance.module_name.as_ref() != "FiniteSets"
             && !self.operator_overrides.contains_key(operator);
         is_standard
@@ -1124,7 +1124,7 @@ impl Parser {
             .extends
             .iter()
             .chain(&self.enclosing.extends)
-            .any(|module| !crate::stdlib::is_stdlib_module(module))
+            .any(|module| !self.is_standard_module(module))
             || self
                 .instances
                 .iter()
