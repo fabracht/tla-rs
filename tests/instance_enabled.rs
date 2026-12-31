@@ -530,14 +530,19 @@ fn fairness_of_an_action_of_an_instance_is_applied() {
 #[test]
 fn a_fairness_action_can_hold_enabled() {
     let root = "VARIABLE x\nA == x = 2 /\\ x' = 0\nStep1 == x = 0 /\\ x' = 1\n\
-                Step2 == x = 1 /\\ x' = 2\nB == Step2 /\\ ENABLED A\nInit == x = 0\n\
+                Step2 == x = 1 /\\ x' = 2\nInit == x = 0\n\
                 Spec == Init /\\ [][Step1 \\/ Step2]_x /\\ WF_x(Step1) /\\ WF_x(B)\n\
                 One == <>(x = 1)\nTwo == <>(x = 2)";
-    for (name, check, expected) in [
-        ("reached", "PROPERTY One", HOLDS),
-        ("not_reached", "PROPERTY Two", PROPERTY_VIOLATED),
+    for (name, action, check, expected) in [
+        ("reached", "A", "PROPERTY One", HOLDS),
+        ("not_reached", "A", "PROPERTY Two", PROPERTY_VIOLATED),
+        ("fair", "Step2", "PROPERTY Two", HOLDS),
     ] {
-        assert_root(&format!("fair_enabled_{name}"), &[], root, check, expected);
+        let root = root.replace(
+            "Init ==",
+            &format!("B == Step2 /\\ ENABLED {action}\nInit =="),
+        );
+        assert_root(&format!("fair_enabled_{name}"), &[], &root, check, expected);
     }
 }
 
