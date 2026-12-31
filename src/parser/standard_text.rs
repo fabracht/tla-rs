@@ -42,8 +42,9 @@ enum Content {
 
 /// A unit of a standard module, and the names in it that tla-rs implements or that are
 /// [`StandardText::helpers`]. `Len(s) == CHOOSE n \in Nat : DOMAIN s = 1..n` is without its `Nat`:
-/// whatever set that is, the length is the native one or unspecified, where TLC gives the native
-/// one.
+/// for a set that has 0 or no negative number, the length is the native one or unspecified, where
+/// TLC gives the native one. For a set with a negative number and not 0 the text gives the empty
+/// sequence a negative length, which neither tla-rs nor TLC does.
 struct KnownUnit {
     content: Content,
     used: BTreeSet<Arc<str>>,
