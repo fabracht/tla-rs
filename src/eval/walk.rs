@@ -224,7 +224,7 @@ impl WalkCtx<'_> {
 /// the definition of the replaced constant it names ends: what follows is not nested in it.
 enum Cont<'a> {
     Nil,
-    /// Records that a condition holds, for [`holds_in_steps`].
+    /// Records that a condition holds, for [`holds_in_steps`] and a `\A` that [`assigns_nothing`].
     Holds(&'a Cell<bool>),
     Cons(&'a Expr, usize, &'a Cont<'a>),
     Slice(&'a [Expr], usize, &'a Cont<'a>),
@@ -1065,7 +1065,9 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
 /// Whether `node`, a `\A` of an initial predicate, reads only variables that have a value on
 /// this branch. It gives no variable one then, so the rest is the same for every way it holds and
 /// is walked once. Each element is still walked, because TLC reports an error in a disjunct after
-/// a true one, once it has met what follows the true one. `part` is what is kept of `node`.
+/// a true one, once it has met what follows the true one. `part` is what is kept of `node`: one that
+/// is made anew for each state, as in an instance with parameters, is not asked, which would search
+/// it each time.
 fn assigns_nothing(
     node: &Expr,
     part: Option<&Part>,
@@ -1073,25 +1075,18 @@ fn assigns_nothing(
     ctx: &WalkCtx<'_>,
     run: &Run<'_>,
 ) -> bool {
-    let has_no_value = |var: &&Arc<str>| !env.contains_key(var);
-    let is_read = |var: &&Arc<str>| {
-        super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs)
-    };
-    match run.universals {
+    match (run.universals, part) {
         _ if super::once::any_place() => false,
-        Universals::Conjunctions => false,
-        Universals::Asked => match part {
-            Some(part) => !part
-                .read_variables(|| ctx.vars.iter().filter(is_read).cloned().collect())
+        (Universals::Conditions, _) => true,
+        (Universals::Asked, Some(part)) => {
+            let is_read = |var: &&Arc<str>| {
+                super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs)
+            };
+            part.read_variables(|| ctx.vars.iter().filter(is_read).cloned().collect())
                 .iter()
-                .any(|var| has_no_value(&var)),
-            None => !ctx
-                .vars
-                .iter()
-                .filter(has_no_value)
-                .any(|var| is_read(&var)),
-        },
-        Universals::Conditions => true,
+                .all(|var| env.contains_key(var))
+        }
+        (Universals::Asked, None) | (Universals::Conjunctions, _) => false,
     }
 }
 
