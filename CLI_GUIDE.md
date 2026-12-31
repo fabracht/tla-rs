@@ -260,8 +260,10 @@ The exit status is TLC's for each outcome (12 invariant violation, 13 temporal p
 
 Two flags write a counterexample to disk when a check fails:
 
-- `--trace-json FILE` writes the trace as a JSON array of `{"index", "action", "state"}` entries (`action` is currently always `null`: [#198](https://github.com/fabracht/tla-rs/issues/198)).
-- `--save-counterexample FILE` writes an object with `spec_file`, `invariant`, `violated_invariant_index`, `vars` and a `trace` of `{"action", "state"}` entries.
+- `--trace-json FILE` writes the trace as a JSON array of `{"index", "action", "state"}` entries; `action` is `null` for the initial state. For a liveness violation it writes an object with the `property` and two such arrays, the `prefix`, which ends at the first state of the cycle, and the `cycle`; every `action` in them is `null`.
+- `--save-counterexample FILE` writes an object with `spec_file`, `invariant`, `violated_invariant_index`, `vars` and a `trace` of `{"action", "state"}` entries. The two on the invariant are `null` for a trace that violates none; that of a property has its name as `property`. The trace of a liveness violation goes once around the cycle, back to its first state.
+
+They write the trace that the run reports, also one that ends in a deadlock or an error. With `--continue` that is the first one recorded, of a property before that of an invariant, unless the run ends with another. A run without a trace, and a mode that checks none (`--sweep`, `--scenario`, `--validate`), says on standard error that no file is written.
 
 `--replay FILE` loads a file written by `--save-counterexample` and steps through it in the TUI: `n`/`→`/`↓` next state, `p`/`←`/`↑` previous state, `e` opens the REPL, `f` switches to free exploration from the current state, `q` quits.
 

@@ -171,18 +171,13 @@ pub fn run_interactive_replay(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "empty trace"));
     }
 
-    let invariant_name = json
-        .get("invariant")
-        .and_then(|i| i.as_str())
-        .unwrap_or("(unknown)");
-    let violated_idx = json
-        .get("violated_invariant_index")
-        .and_then(|i| i.as_u64())
-        .map(|i| i as usize);
+    let violated = json.get("invariant").and_then(|name| name.as_str());
+    let violated = violated.or_else(|| json.get("property")?.as_str());
 
     let mut replay_trace: Vec<(crate::ast::State, Option<Arc<str>>)> = Vec::new();
-    for entry in trace_arr {
-        let action = entry.get("action").and_then(|a| a.as_str()).map(Arc::from);
+    for (step, entry) in trace_arr.iter().enumerate() {
+        let action = entry.get("action").and_then(|a| a.as_str());
+        let action = action.or((step > 0).then_some("step")).map(Arc::from);
         let state = entry
             .get("state")
             .and_then(|s| json_to_state(s, vars))
@@ -259,14 +254,16 @@ pub fn run_interactive_replay(
         initial_actions_with_guards.clone(),
     );
     explorer.replay_mode = true;
+    let last_step = replay_trace.len() - 1;
     explorer.replay_trace = replay_trace;
     explorer.replay_position = 0;
     explorer.status_message = Some((
-        format!(
-            "Replay mode: {} violation at step {} | [n]ext [p]rev [q]uit",
-            invariant_name,
-            violated_idx.unwrap_or(0)
-        ),
+        match violated {
+            Some(name) => {
+                format!("Replay mode: {name} violation at step {last_step} | [n]ext [p]rev [q]uit")
+            }
+            None => format!("Replay mode: trace of {last_step} steps | [n]ext [p]rev [q]uit"),
+        },
         false,
     ));
 

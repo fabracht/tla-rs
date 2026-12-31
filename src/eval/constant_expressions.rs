@@ -29,7 +29,8 @@
 //! values is bounded by the size of the spec; the size of one is not, as with the constants
 //! TLC keeps. The values of the expressions the walker makes, which can be many, one for each
 //! call of an operator, have a limit together with what these read ([`MADE_MEMBERS`]), unless
-//! the spec has the expression as well and evaluated it first. A value is dropped when the
+//! the spec has the expression as well and evaluated it first; for the copies of a property that
+//! is quantified over a set none are kept. A value is dropped when the
 //! names it was found for change, so an expression evaluated for ever new values holds none. A
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
@@ -45,7 +46,7 @@ use super::Definitions;
 use super::ast_utils::{definition, expr_references, visit_subexpressions};
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
-use super::expansions::{Expansions, forget_expansions};
+use super::expansions::{Expansions, Origin, forget_expansions};
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::KeptFunction;
 use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
@@ -272,7 +273,7 @@ pub(crate) fn keep_constant_expressions<'a>(
     let nodes = RefCell::new(HashMap::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
-            nodes.borrow_mut().insert(address(e), false);
+            nodes.borrow_mut().insert(address(e), Origin::Written);
             if keeps_its_value(e) {
                 let unvisited = Entry::Unvisited { is_made: false };
                 entries.borrow_mut().insert(address(e), unvisited);
@@ -312,13 +313,14 @@ pub(super) fn forget_constant_expressions() {
 }
 
 /// Adds `expressions`, kept for the run in progress until it ends, to those whose values it
-/// keeps, each with whether it was made for the run or is a copy of what the spec has.
-pub(crate) fn know_expressions<'a>(expressions: impl IntoIterator<Item = (&'a Expr, bool)>) {
+/// keeps, each with where it comes from.
+pub(crate) fn know_expressions<'a>(expressions: impl IntoIterator<Item = (&'a Expr, Origin)>) {
     RUN.with(|run| {
         let mut run = run.borrow_mut();
         let Some(run) = run.as_mut() else { return };
         let entries = RefCell::new(&mut run.entries);
-        for (expr, is_made) in expressions {
+        for (expr, origin) in expressions {
+            let is_made = origin != Origin::Written;
             visit_subexpressions(expr, &|e| {
                 if keeps_its_value(e) {
                     let unvisited = Entry::Unvisited { is_made };
@@ -1331,7 +1333,7 @@ mod tests {
             let own = if are_made { &[] } else { &made[..] };
             let _run = keep_constant_expressions(own, &defs);
             if are_made {
-                know_expressions(made.iter().map(|expr| (expr, true)));
+                know_expressions(made.iter().map(|expr| (expr, Origin::Walked)));
             }
             with_state_vars(&[], || {
                 made.each_ref().map(|expr| {
@@ -1359,7 +1361,7 @@ mod tests {
         let own = exprs.iter().filter(|(_, is_made)| !is_made);
         let _run = keep_constant_expressions(own.map(|(expr, _)| expr), &defs);
         let made = exprs.iter().filter(|(_, is_made)| *is_made);
-        know_expressions(made.map(|(expr, _)| (expr, true)));
+        know_expressions(made.map(|(expr, _)| (expr, Origin::Walked)));
         let mut counts = vec![0; exprs.len()];
         with_state_vars(&[], || {
             for _ in 0..5 {
@@ -1395,7 +1397,7 @@ mod tests {
         env.insert(name("S"), large);
         let _run = keep_constant_expressions([], &defs);
         let made = powerset(var("S"));
-        know_expressions([(&made, true)]);
+        know_expressions([(&made, Origin::Walked)]);
         let evaluated = constant_value(&made, &mut env, &defs, |_| Ok(Value::Bool(true)));
         assert_eq!(evaluated.unwrap(), Value::Bool(true));
         RUN.with_borrow(|run| {
@@ -1408,7 +1410,7 @@ mod tests {
     fn made_members_after(exprs: &[(Expr, Value)], env: &mut Env) -> usize {
         let defs = Definitions::new();
         let _run = keep_constant_expressions([], &defs);
-        know_expressions(exprs.iter().map(|(expr, _)| (expr, true)));
+        know_expressions(exprs.iter().map(|(expr, _)| (expr, Origin::Walked)));
         with_state_vars(&[], || {
             for (expr, value) in exprs {
                 constant_value(expr, env, &defs, |_| Ok(value.clone())).unwrap();

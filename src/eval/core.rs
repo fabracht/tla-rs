@@ -240,8 +240,19 @@ fn primed_binding_read_by_enabled(
     defs: &Definitions,
 ) -> bool {
     super::global_state::enabled_in_run()
-        && super::ast_utils::contains_prime_syntactically(binding)
+        && has_prime(binding, defs)
         && super::ast_utils::enabled_reads(body, name, defs)
+}
+
+/// [`super::ast_utils::contains_prime_syntactically`] for a part of what `defs` are in scope
+/// of, looked for once when the run knows it.
+fn has_prime(expr: &Expr, defs: &Definitions) -> bool {
+    let search = || super::ast_utils::contains_prime_syntactically(expr);
+    !matches!(expr, Expr::Lit(_) | Expr::Var(_))
+        && match super::expansions::part_of(expr, defs) {
+            Some(part) => part.has_prime(search),
+            None => search(),
+        }
 }
 
 /// Whether an argument of a call of `body` must be substituted for its parameter
