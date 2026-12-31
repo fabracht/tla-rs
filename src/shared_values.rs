@@ -15,7 +15,7 @@ use indexmap::map::raw_entry_v1::RawEntryMut;
 use crate::ast::{State, Value};
 use crate::eval::{collection_address, weak_collection};
 
-const MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+pub(crate) const MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 const OFFSET: u64 = 0xA076_1D64_78BD_642F;
 
 /// Hashes 64 bits at a time: the 128-bit product of what was read before and the new bits,
