@@ -1068,6 +1068,39 @@ fn a_recursive_property_is_expanded_as_far_as_its_constants_say() {
     );
 }
 
+/// The condition of a recursive fairness operator can call an operator of an extended module
+/// (#698).
+#[test]
+fn a_recursive_fairness_operator_calls_an_operator_of_an_extended_module() {
+    let library = "---- MODULE Zeros ----\nEXTENDS Naturals\nZero(k) == k = 0\n====\n";
+    for engine in ENGINES {
+        for (name, base, holds) in [
+            ("ExtendedCondition", "WF_x(Next)", true),
+            ("ExtendedConditionUnfair", "TRUE", false),
+        ] {
+            let root = format!(
+                "---- MODULE {name} ----\n\
+                EXTENDS Naturals, Zeros\n\
+                VARIABLE x\n\
+                Init == x = 0\n\
+                Next == x < 3 /\\ x' = x + 1\n\
+                RECURSIVE Fair(_)\n\
+                Fair(k) == IF Zero(k) THEN {base} ELSE Fair(k - 1)\n\
+                Spec == Init /\\ [][Next]_x /\\ Fair(2)\n\
+                Done == <>(x = 3)\n\
+                ====\n"
+            );
+            let modules = [(name, root.as_str()), ("Zeros", library)];
+            let cfg = Some("SPECIFICATION Spec\nPROPERTY Done\n");
+            match check_modules(engine, &modules, cfg) {
+                CheckResult::Ok(_) if holds => {}
+                CheckResult::LivenessViolation(..) if !holds => {}
+                other => panic!("{base}, {engine:?}: {other:?}"),
+            }
+        }
+    }
+}
+
 #[test]
 fn a_recursive_operator_of_an_instance_is_expanded() {
     let library = "---- MODULE Counting ----\n\
