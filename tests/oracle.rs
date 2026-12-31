@@ -1324,11 +1324,11 @@ fn test_walker_hoists_guard_with_recursive_operator() {
     );
 }
 
-/// A `\A` of `Init` that reads no variable without a value gives none of them one, so it is
-/// evaluated as a condition: before the first assignment (`Guard`), and when it reads `f`, which
-/// has its value, and not `y`, which has none. Walked, each would branch O(2^22). Walker only.
+/// A `\A` of `Init` that reads no variable without a value gives none of them one, so the rest of
+/// `Init` is walked once for it: before the first assignment (`Guard`), and when it reads `f`,
+/// which has its value, and not `y`, which has none. It would branch O(2^22) else. Walker only.
 #[test]
-fn test_walker_evaluates_a_universal_condition_of_init() {
+fn test_walker_walks_on_once_after_a_universal_condition_of_init() {
     if inference_engine_selected() {
         return;
     }
@@ -1345,8 +1345,19 @@ fn test_walker_evaluates_a_universal_condition_of_init() {
     );
 }
 
+/// The result for a module with the variables `x` and `y` and these definitions.
+fn check_definitions(definitions: &str) -> CheckResult {
+    let spec = format!("---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n{definitions}\n====");
+    let config = CheckerConfig {
+        use_inference_engine: inference_engine_selected(),
+        ..Default::default()
+    };
+    let spec = parse(&spec).expect("the spec parses");
+    check(&spec, &Env::new(), &config)
+}
+
 /// A `\A` of `Init` that reads a variable without a value can give it one, through a `\/`, a
-/// parameter, a `LET` or a recursive operator, and is walked. The values are TLC's.
+/// parameter, a `LET` or a recursive operator. The values are TLC's.
 #[test]
 fn test_universal_of_init_assigns() {
     for init in [
@@ -1356,23 +1367,48 @@ fn test_universal_of_init_assigns() {
         r"LET v == y IN \A i \in {3} : v = i",
         r"\A i \in {3} : Down(i)",
     ] {
-        let spec = format!(
-            "---- MODULE Assigns ----\nEXTENDS Naturals\nVARIABLES x, y\n\
-             Each(P(_)) == \\A i \\in {{3}} : P(i)\n\
-             RECURSIVE Down(_)\nDown(n) == IF n = 0 THEN y = 3 ELSE Down(n - 1)\n\
-             Init == x = 0 /\\ {init}\nNext == UNCHANGED <<x, y>>\nInv == y = 3\n===="
-        );
-        let spec = parse(&spec).expect("the spec parses");
-        let config = CheckerConfig {
-            use_inference_engine: inference_engine_selected(),
-            ..Default::default()
-        };
-        let result = check(&spec, &Env::new(), &config);
+        let result = check_definitions(&format!(
+            "Each(P(_)) == \\A i \\in {{3}} : P(i)\nRECURSIVE Down(_)\n\
+             Down(n) == IF n = 0 THEN y = 3 ELSE Down(n - 1)\n\
+             Init == x = 0 /\\ {init}\nNext == UNCHANGED <<x, y>>\nInv == y = 3"
+        ));
         assert!(
             matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
             "{init}: {result:?}"
         );
     }
+}
+
+/// While a variable has no value, TLC evaluates every disjunct of a `\A` of `Init`, so an error
+/// after a true one is reported (case 1 of "When tla-rs and TLC differ"). Once all have a value
+/// it stops at the first true one, in `Next` as well. Walker only.
+#[test]
+fn test_walker_reports_an_error_after_a_true_disjunct_of_init() {
+    if inference_engine_selected() {
+        return;
+    }
+    let guard = r"(\A i \in 1..2 : (i = 1 \/ x[i - 1] = 1))";
+    let next = "UNCHANGED <<x, y>>";
+    let function = "x = [i \\in 1..2 |-> i]";
+    let check =
+        |init: String, next: String| check_definitions(&format!("Init == {init}\nNext == {next}"));
+    let early = check(format!("{function} /\\ {guard} /\\ y = 0"), next.into());
+    assert!(matches!(early, CheckResult::InitError(..)), "{early:?}");
+    let violated = check_definitions(&format!(
+        "Init == x \\in {{0, 1}} /\\ (\\A i \\in {{1}} : (x < 5 \\/ x < \"a\")) /\\ y = 0\n\
+         Next == {next}\nInv == x /= 0"
+    ));
+    assert!(
+        matches!(violated, CheckResult::InvariantViolation(..)),
+        "a violating state comes before the error: {violated:?}"
+    );
+    let late = check(format!("{function} /\\ y = 0 /\\ {guard}"), next.into());
+    assert!(matches!(late, CheckResult::Ok(_)), "{late:?}");
+    let in_next = check(
+        format!("{function} /\\ y = 0"),
+        format!("{next} /\\ {guard}"),
+    );
+    assert!(matches!(in_next, CheckResult::Ok(_)), "{in_next:?}");
 }
 
 /// A cliff guard followed by a side effect: TLC evaluates the constant `Guard`

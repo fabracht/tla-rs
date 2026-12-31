@@ -593,7 +593,7 @@ fn walk_inner(
     }
     if is_branching
         && !walks_primeless
-        && (every_variable_assigned(env, ctx) || assigns_nothing(node, env, ctx))
+        && every_variable_assigned(env, ctx)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
                 && !branch_runs_side_effect(node, cont, ctx)))
@@ -729,6 +729,17 @@ fn walk_inner(
                     }
                 })
                 .collect();
+            if assigns_nothing(node, part, env, ctx) {
+                let mut outcome = Ok(());
+                for item in &items {
+                    let holds = Cell::new(false);
+                    outcome = walk(item, &Cont::Holds(&holds), env, ctx, run).and(outcome);
+                    if !holds.get() {
+                        return outcome;
+                    }
+                }
+                return advance(cont, env, ctx, run).and(outcome);
+            }
             let mark = run.journal.len();
             advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
         }
@@ -1021,21 +1032,22 @@ fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
 }
 
 /// Whether `node`, a `\A` of an initial predicate, reads only variables that have a value on
-/// this branch. It gives no variable one then, so it is a condition: walked, it would branch at
-/// each `\/` for each element.
-fn assigns_nothing(node: &Expr, env: &Env, ctx: &WalkCtx<'_>) -> bool {
-    let is_condition = || {
-        let unassigned: Vec<Arc<str>> = (ctx.vars.iter())
-            .filter(|var| !env.contains_key(var))
-            .cloned()
-            .collect();
-        !super::ast_utils::reads_variables(node, &unassigned, ctx.defs)
+/// this branch. It gives no variable one then, so the rest is the same for every way it holds and
+/// is walked once. Each element is still walked, because TLC reports an error in a disjunct after
+/// a true one, once it has met what follows the true one. `part` is what is kept of `node`.
+fn assigns_nothing(node: &Expr, part: Option<&Part>, env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    let reads = |var: &Arc<str>| {
+        let search =
+            || super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs);
+        match part {
+            Some(part) => part.reads(var, search),
+            None => search(),
+        }
     };
     ctx.phase == Phase::Init
-        && matches!(node, Expr::Forall(..))
         && !ctx.side_effects.get()
         && !super::once::any_place()
-        && is_condition()
+        && !(ctx.vars.iter()).any(|var| !env.contains_key(var) && reads(var))
 }
 
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC
