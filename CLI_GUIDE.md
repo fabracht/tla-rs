@@ -214,7 +214,7 @@ tla spec.tla --allow-deadlock --continue \
 tla spec.tla --sweep 'N=2;3;4;5' --count-satisfying Inv --allow-deadlock
 ```
 
-`--json` returns structured data including `properties` array with `depth_breakdown` per property.
+`--json` returns structured data including `properties` array with `depth_breakdown` per property. A failure before the check starts, such as an unknown option, a spec that does not parse or a cfg that cannot be applied, is `{"status": "error", "error": "<message>"}`, with the message on standard error as well.
 
 ### The C-3PO Example
 
