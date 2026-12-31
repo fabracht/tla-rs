@@ -220,11 +220,11 @@ pub enum Value {
 ### Env and State
 
 ```rust
-pub struct Env { entries: Vec<(Arc<str>, Value)> }
+pub struct Env { entries: Vec<(Arc<str>, Value)>, signatures: Vec<u64> }
 pub struct State { pub values: Vec<Value> }
 ```
 
-`Env` is a small association list; lookups compare `Arc` pointers first and fall back to string comparison, which is why names are interned (`intern.rs`). `State` holds one value per entry of `spec.vars`, in order.
+`Env` is a small association list; a lookup compares the `Arc` pointers of the latest names, then the signatures of all (`intern::signature`: the length and both ends of a name), and only then the texts of those with the same one. The variables of a state are read and bound in turn, each looked for first next to the one before (`values_of`, `bind_each`). `State` holds one value per entry of `spec.vars`, in order.
 
 ### Spec
 
@@ -482,7 +482,7 @@ cargo bench                         # Criterion benchmarks (benches/model_checki
 
 - `IndexSet<State>` gives O(1) deduplication with stable indices for parent pointers and edges.
 - `State` is a `Vec<Value>` indexed by variable position, and `Value` collections are `Arc`-shared, so cloning a state copies pointers rather than collections.
-- `Env` is a linear association list with an `Arc` pointer-equality fast path; interned names make that path the common one.
+- `Env` is a linear association list with an `Arc` pointer-equality fast path for the latest names; the others are found by a scan of one number for each name, and the texts are compared where it is the same.
 - Edges are collected only when liveness checking or DOT export needs them.
 - Symmetry reduction and `VIEW` reduce the explored state space; the liveness check under symmetry works on the expanded graph and is bounded by `--max-states`, or by 1,000,000 states when none is given; over that budget it gives no verdict.
 - Successor generation, deduplication and parent bookkeeping are sequential; the checker is single-threaded.

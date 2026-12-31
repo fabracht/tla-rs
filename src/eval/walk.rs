@@ -1526,13 +1526,9 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let missing: Vec<usize> = (0..ctx.state_keys.len())
-        .filter(|&i| env.get(&ctx.state_keys[i]).is_none())
-        .collect();
-
-    if missing.is_empty() {
+    if let Some(values) = env.all_values_of(ctx.state_keys) {
         run.results.push(Transition {
-            state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
+            state: super::infinite_sets::state_of(ctx.vars, values)?,
             action: run.action.clone(),
         });
         if ctx.partial_successors {
@@ -1541,6 +1537,9 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return check_stop(&[], run);
     }
 
+    let missing: Vec<usize> = (0..ctx.state_keys.len())
+        .filter(|&i| env.get(&ctx.state_keys[i]).is_none())
+        .collect();
     if ctx.phase == Phase::Next && (ctx.partial_successors || allow_unassigned_stutter()) {
         for &i in &missing {
             let without_value = ctx.partial_successors.then_some(Value::Bool(false));
@@ -1703,7 +1702,7 @@ fn assign_unchanged(
             if run.required_parts.iter().any(|part| part.key == key) {
                 return None;
             }
-            env.insert(key.clone(), value);
+            env.bind_new(key.clone(), value);
             run.unchanged.push(key);
             Some(())
         }
@@ -1828,7 +1827,7 @@ fn assign_or_constrain(
         if !run.has_required_parts(&key, &rhs_val)? {
             return Ok(());
         }
-        env.insert(key.clone(), rhs_val);
+        env.bind_new(key.clone(), rhs_val);
         let walked = advance(cont, env, ctx, run);
         env.remove(&key);
         return walked;
