@@ -7,6 +7,7 @@ use super::{Definitions, ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
 use crate::eval::EvalError;
 use crate::lazy_value::{LevelRead, TracePosition};
+use crate::refinement::AbstractState;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -104,11 +105,10 @@ thread_local! {
     /// [`written_instance_names`] of `PARAMETERIZED_INSTANCES`, until these change.
     static WRITTEN_INSTANCE_NAMES: RefCell<Option<BTreeMap<Arc<str>, Vec<Expr>>>> =
         const { RefCell::new(None) };
-    /// The declared variables of each non-parameterized `INSTANCE` alias's
-    /// abstract module — needed by refinement checking to detect a stutter over
-    /// *all* abstract variables, including those left to the implicit same-name
-    /// substitution rather than named in a `WITH` clause.
-    pub(super) static RESOLVED_INSTANCE_VARS: RefCell<BTreeMap<Arc<str>, Vec<Arc<str>>>> = const { RefCell::new(BTreeMap::new()) };
+    /// The [`AbstractState`] of each non-parameterized `INSTANCE` alias's module — needed by
+    /// refinement checking to detect a stutter over *all* of it, including the names left to
+    /// the implicit same-name substitution rather than named in a `WITH` clause.
+    pub(super) static RESOLVED_ABSTRACT_STATES: RefCell<BTreeMap<Arc<str>, AbstractState>> = const { RefCell::new(BTreeMap::new()) };
     #[cfg(feature = "profiling")]
     pub(super) static PROFILING_STATS: RefCell<ProfilingStats> = const { RefCell::new(ProfilingStats::new()) };
 }
@@ -876,7 +876,7 @@ pub fn clear_resolved_instances() {
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
-    RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
+    RESOLVED_ABSTRACT_STATES.with(|v| v.borrow_mut().clear());
     VARYING_INSTANCES.with(|varying| varying.borrow_mut().clear());
 }
 
@@ -904,18 +904,19 @@ pub(crate) fn is_varying_instance(alias: &str) -> bool {
     VARYING_INSTANCES.with(|varying| varying.borrow().contains(alias))
 }
 
-pub fn set_resolved_instance_vars(vars: BTreeMap<Arc<str>, Vec<Arc<str>>>) {
-    RESOLVED_INSTANCE_VARS.with(|v| *v.borrow_mut() = vars);
+pub fn set_resolved_abstract_states(states: BTreeMap<Arc<str>, AbstractState>) {
+    RESOLVED_ABSTRACT_STATES.with(|resolved| *resolved.borrow_mut() = states);
 }
 
-/// The definition names resolved for a non-parameterized `INSTANCE` alias, or
-/// `None` if the alias was not resolved. Lets refinement checking discover the
+/// The names of the definitions without parameters resolved for a non-parameterized
+/// `INSTANCE` alias, or `None` if the alias was not resolved. Lets refinement checking discover the
 /// abstract module's `Init`/`Next` operators without re-loading the module.
 pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
     RESOLVED_INSTANCES.with(|inst| {
-        inst.borrow()
-            .get(alias)
-            .map(|defs| defs.keys().cloned().collect())
+        inst.borrow().get(alias).map(|defs| {
+            let named = defs.iter().filter(|(_, (params, _))| params.is_empty());
+            named.map(|(name, _)| name.clone()).collect()
+        })
     })
 }
 
@@ -925,10 +926,10 @@ pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> 
     RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
 }
 
-/// The variables that a non-parameterized `INSTANCE` alias's abstract module observes
-/// (`refinement::observed_variables`), or `None` if the alias was not resolved.
-pub fn resolved_instance_vars(alias: &str) -> Option<Vec<Arc<str>>> {
-    RESOLVED_INSTANCE_VARS.with(|v| v.borrow().get(alias).cloned())
+/// The [`AbstractState`] of a non-parameterized `INSTANCE` alias's module, or `None` if the
+/// alias was not resolved.
+pub fn resolved_abstract_state(alias: &str) -> Option<AbstractState> {
+    RESOLVED_ABSTRACT_STATES.with(|resolved| resolved.borrow().get(alias).cloned())
 }
 
 #[cfg(feature = "profiling")]

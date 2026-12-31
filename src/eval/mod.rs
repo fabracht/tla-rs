@@ -66,9 +66,9 @@ pub use self::enumerate::Successors;
 pub use self::error::EvalError;
 pub use self::global_state::{
     CheckerStats, EnumCaps, EvalContext, RunTime, clear_resolved_instances, enum_caps,
-    reset_tlc_state, resolved_instance_def_names, resolved_instance_definitions,
-    resolved_instance_vars, set_checker_level, set_enum_caps, set_initial_states,
-    set_parameterized_instances, set_random_seed, set_resolved_instance_vars,
+    reset_tlc_state, resolved_abstract_state, resolved_instance_def_names,
+    resolved_instance_definitions, set_checker_level, set_enum_caps, set_initial_states,
+    set_parameterized_instances, set_random_seed, set_resolved_abstract_states,
     set_resolved_instances, set_varying_instances, update_checker_stats,
 };
 #[cfg(feature = "profiling")]
@@ -120,9 +120,9 @@ pub(crate) use self::helpers::{eval_elements, every_element};
 pub(crate) use self::infinite_sets::state_value;
 pub(crate) use self::operator_calls::is_simple;
 pub(crate) use self::search_reads::{
-    ReadRegisters, calls_instance, free_names, is_changing, is_random_constant, reads_search_data,
-    uses_run_dependent_builtin, uses_search_data, varies_in_search, varies_itself_within_step,
-    varies_within_step,
+    ReadRegisters, StateReads, Use, calls_instance, free_names, free_uses, is_changing,
+    is_random_constant, reads_search_data, state_reads, uses_run_dependent_builtin,
+    uses_search_data, varies_in_search, varies_itself_within_step, varies_within_step,
 };
 pub(crate) use self::state::{angle_action_enabled_in, bind_state, observed_next_states};
 pub use self::walk::{EngineOverride, set_allow_unassigned_stutter, set_use_inference_engine};
