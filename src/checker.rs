@@ -972,10 +972,12 @@ pub fn unknown_operator(
         .map(|inst| &inst.module_name)
         .chain(&spec.extends)
         .collect();
-    stdlib::unimported_operator(spec, |name| {
+    let is_imported = |name: &str| {
         let gives = |module: &&Arc<str>| stdlib::definition_seen_through(module, name).is_some();
         imported.iter().any(gives)
-    })
+    };
+    let name = stdlib::unimported_operator(spec, is_imported)?;
+    Some(stdlib::not_imported(name, stdlib::defining_module(name)?))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1012,7 +1014,7 @@ fn load_module_extends(
 
     ancestors.push(name.clone());
     for ext in &child_extends {
-        if !stdlib::is_stdlib_module(ext) {
+        if !registry.is_standard(ext, spec_path) {
             is_merged &=
                 load_module_extends(ext, spec_path, registry, extended_defs, ancestors, merged)?;
         }
@@ -1038,7 +1040,7 @@ fn load_instanced_module(
     spec_path: &std::path::Path,
     quiet: bool,
 ) -> Result<(), PrepareSpecError> {
-    if stdlib::is_stdlib_module(name) || !loaded.insert(name.clone()) {
+    if registry.is_standard(name, spec_path) || !loaded.insert(name.clone()) {
         return Ok(());
     }
     match registry.load(name, spec_path) {
@@ -1272,7 +1274,7 @@ fn resolve_run_instances(
         .collect();
     let mut instances = Vec::new();
     while let Some((inst, enclosing)) = pending.pop_front() {
-        if stdlib::is_stdlib_module(&inst.module_name) {
+        if registry.is_standard(&inst.module_name, spec_path) {
             instances.push(inst);
             continue;
         }
@@ -1404,7 +1406,7 @@ pub fn prepare_spec(
         let mut registry = ModuleRegistry::for_spec(spec);
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
-            if stdlib::is_stdlib_module(module) {
+            if registry.is_standard(module, spec_path) {
                 continue;
             }
             is_merged &= load_module_extends(

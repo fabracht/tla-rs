@@ -1010,6 +1010,15 @@ pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
     format!("!{name}").into()
 }
 
+/// The ending of a [`replaced_module_key`].
+pub(crate) const REPLACED_ENDING: &str = "(file)";
+
+/// The key in [`Spec::infix_symbols`] that tells that a file takes the place of the standard
+/// module `module`, which the module imports.
+pub(crate) fn replaced_module_key(module: &str) -> Arc<str> {
+    format!("{module}{REPLACED_ENDING}").into()
+}
+
 /// The ending of a [`used_standard_key`].
 pub(crate) const USED_STANDARD_ENDING: &str = "(set)";
 

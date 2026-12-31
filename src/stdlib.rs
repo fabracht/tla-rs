@@ -11,11 +11,61 @@ pub fn load_builtins(env: &mut Env) {
     env.insert(Arc::from("STRING"), Value::IntSet(IntDomain::String));
 }
 
+/// The text of the standard modules in tla2tools.jar that tla-rs implements natively, without
+/// its comments.
+pub(crate) const STANDARD_SOURCES: [(&str, &str); 6] = [
+    ("Naturals", include_str!("standard_modules/Naturals.tla")),
+    ("Integers", include_str!("standard_modules/Integers.tla")),
+    ("Sequences", include_str!("standard_modules/Sequences.tla")),
+    (
+        "FiniteSets",
+        include_str!("standard_modules/FiniteSets.tla"),
+    ),
+    ("TLC", include_str!("standard_modules/TLC.tla")),
+    ("Bags", include_str!("standard_modules/Bags.tla")),
+];
+
+/// The definitions of these modules that earlier releases of TLC write in another way.
+pub(crate) const EARLIER_DEFINITIONS: [(&str, &str); 2] = [
+    ("Naturals", "a-b == {a, b}\na*b == {a, b}"),
+    ("Sequences", "Tail(s) == [i \\in 1..(Len(s)-1) |-> s[i+1]]"),
+];
+
+/// Whether `name` is a module whose operators are native, all or, for a [`native_part`], some.
+/// A file next to the specification can take the place of the module
+/// ([`crate::modules::ModuleRegistry::is_standard`]).
 pub fn is_stdlib_module(name: &str) -> bool {
     matches!(
-        name,
+        base_module(name),
         "Naturals" | "Integers" | "Sequences" | "FiniteSets" | "TLC" | "Bags" | "Bits"
     )
+}
+
+const NATIVE_PART: &str = " defining ";
+
+/// The name of the part of the standard module `module` that defines only `operators`. A file
+/// that takes the place of `module` extends it for the definitions that it writes as `module`
+/// does.
+pub(crate) fn native_part(module: &str, operators: &BTreeSet<Arc<str>>) -> Arc<str> {
+    let operators: Vec<&str> = operators.iter().map(AsRef::as_ref).collect();
+    format!("{module}{NATIVE_PART}{}", operators.join(" ")).into()
+}
+
+/// The standard module that `name` is, or is a [`native_part`] of.
+pub(crate) fn base_module(name: &str) -> &str {
+    name.split_once(NATIVE_PART)
+        .map_or(name, |(module, _)| module)
+}
+
+/// Whether importing the standard module `module` gives the operator with the key `operator`
+/// that the standard module `writer` defines.
+pub(crate) fn gives(module: &str, writer: &str, operator: &str) -> bool {
+    match module.split_once(NATIVE_PART) {
+        Some((module, operators)) => {
+            module == writer && operators.split(' ').any(|defined| defined == operator)
+        }
+        None => writer == module || (writer == "Naturals" && module == "Integers"),
+    }
 }
 
 /// The standard modules that the standard module `name` extends or instances, which
@@ -66,20 +116,21 @@ pub(crate) fn plain_operators(module: &str) -> &'static [&'static str] {
 /// module that extends it: `Integers` extends `Naturals`, and the others import
 /// what they use with a `LOCAL INSTANCE`.
 pub(crate) fn definition_seen_through(module: &str, name: &str) -> Option<&'static str> {
-    defining_module(name)
-        .filter(|writer| *writer == module || (*writer == "Naturals" && module == "Integers"))
+    defining_module(name).filter(|writer| gives(module, writer, name))
 }
 
-/// Why `module` cannot use an operator of a standard module that it uses, if no module it imports
-/// gives it, as `is_imported` tells.
+/// An operator of a standard module that `module` uses and that no module it imports gives it, as
+/// `is_imported` tells.
 pub(crate) fn unimported_operator(
     module: &crate::ast::Spec,
     mut is_imported: impl FnMut(&str) -> bool,
-) -> Option<String> {
-    let name = crate::parser::standard_names()
-        .find(|name| module.uses_standard(name) && !is_imported(name))?;
-    let writer = defining_module(name)?;
-    Some(format!(
+) -> Option<&'static str> {
+    crate::parser::standard_names().find(|name| module.uses_standard(name) && !is_imported(name))
+}
+
+/// Why `name` cannot be used, an [`unimported_operator`] of the standard module `writer`.
+pub(crate) fn not_imported(name: &str, writer: &str) -> String {
+    format!(
         "Unknown operator `{name}`: it is defined in the standard module {writer}, which is not imported (add {writer} to EXTENDS)"
-    ))
+    )
 }
