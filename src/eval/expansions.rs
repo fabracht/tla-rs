@@ -49,6 +49,7 @@ pub(super) struct Part {
     /// Whether the part was made for the run and is not written so in the spec.
     is_made: bool,
     primes: Cell<Option<bool>>,
+    has_prime: Cell<Option<bool>>,
     reaches_primed: RefCell<Vec<(Arc<str>, bool)>>,
     expansion: OnceCell<Option<Expansion>>,
     mentioned: RefCell<Vec<(Arc<str>, bool)>>,
@@ -60,6 +61,13 @@ impl Part {
         let primes = self.primes.get().unwrap_or_else(search);
         self.primes.set(Some(primes));
         primes
+    }
+
+    /// Whether a prime is written in the part, which `search` tells the first time.
+    pub(super) fn has_prime(&self, search: impl FnOnce() -> bool) -> bool {
+        let has_prime = self.has_prime.get().unwrap_or_else(search);
+        self.has_prime.set(Some(has_prime));
+        has_prime
     }
 
     /// Whether `name`, bound around the part, reaches what a step may prime in it, which
@@ -203,6 +211,14 @@ pub(super) fn with_resolved_instance(
     })
 }
 
+/// `expr`, made to be evaluated many times in the run in progress, which keeps it until it
+/// ends and knows its parts when there is room for them.
+pub(crate) fn kept_for_run(expr: Expr) -> Rc<Expr> {
+    let kept = Rc::new(expr);
+    keep(&Expansion::Body(kept.clone()), true);
+    kept
+}
+
 /// Keeps `expansion`, of a part that `is_made` or is written in the spec, until the run ends
 /// and makes its expressions known; whether there was room for it.
 fn keep(expansion: &Expansion, is_made: bool) -> bool {
@@ -331,6 +347,21 @@ mod tests {
         assert!(part_of(&next, &defs).unwrap().primes(|| true));
         assert!(!part_of(&next, &merged).unwrap().primes(|| false));
         assert!(part_of(&next, &defs).unwrap().primes(|| false));
+    }
+
+    #[test]
+    fn what_is_kept_for_a_run_is_known_until_it_ends() {
+        let defs = Definitions::new();
+        let run = keep_constant_expressions([], &defs);
+        let kept = kept_for_run(Expr::Not(Box::new(Expr::Var("x".into()))));
+        let Expr::Not(inner) = kept.as_ref() else {
+            panic!("{kept:?}");
+        };
+        assert!(part_of(&kept, &defs).unwrap().has_prime(|| true));
+        assert!(part_of(&kept, &defs).unwrap().has_prime(|| false));
+        assert!(!part_of(inner, &defs).unwrap().has_prime(|| false));
+        drop(run);
+        assert!(part_of(&kept, &defs).is_none());
     }
 
     #[test]

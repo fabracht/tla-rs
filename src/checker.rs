@@ -5,6 +5,7 @@ use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -1386,6 +1387,7 @@ pub fn prepare_spec(
         return Err(PrepareSpecError::MissingConstants(missing));
     }
 
+    let kept = crate::eval::keep_constant_expressions(&spec.assumes, &defs);
     for (idx, assume) in spec.assumes.iter().enumerate() {
         match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
@@ -1399,6 +1401,7 @@ pub fn prepare_spec(
             Err(e) => return Err(PrepareSpecError::AssumeError(idx, e)),
         }
     }
+    drop(kept);
 
     Ok((domains, defs))
 }
@@ -3348,8 +3351,8 @@ fn record_invariant_violation(
 
 struct ActionPropertyCheck {
     name: Arc<str>,
-    action: Expr,
-    subscript: Expr,
+    action: Rc<Expr>,
+    subscript: Rc<Expr>,
 }
 
 /// Instantiate each `\A x \in S` around a `[][A]_v` property into concrete
@@ -3373,8 +3376,8 @@ fn expand_action_property(
         Expr::BoxAction(action, subscript) => {
             out.push(ActionPropertyCheck {
                 name: name.clone(),
-                action: (**action).clone(),
-                subscript: (**subscript).clone(),
+                action: crate::eval::kept_for_run((**action).clone()),
+                subscript: crate::eval::kept_for_run((**subscript).clone()),
             });
             Ok(())
         }
