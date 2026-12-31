@@ -384,7 +384,89 @@ pub enum CheckResult {
     PrepareError(PrepareSpecError),
 }
 
+/// The trace that the report of a run shows.
+#[derive(Debug)]
+pub enum ReportedTrace<'r> {
+    /// The states of a behavior up to a violation, a deadlock or an error, and the action that
+    /// led to each.
+    Steps {
+        states: &'r [State],
+        actions: &'r [Option<Arc<str>>],
+        violated_invariant: Option<usize>,
+        violated_property: Option<&'r str>,
+    },
+    Lasso(&'r LivenessViolation),
+}
+
+impl<'r> ReportedTrace<'r> {
+    fn steps(states: &'r [State], actions: &'r [Option<Arc<str>>]) -> Self {
+        Self::Steps {
+            states,
+            actions,
+            violated_invariant: None,
+            violated_property: None,
+        }
+    }
+
+    fn of_property(violation: &'r PropertyViolation) -> Self {
+        Self::Steps {
+            states: &violation.trace,
+            actions: &violation.actions,
+            violated_invariant: None,
+            violated_property: Some(&violation.property),
+        }
+    }
+
+    fn of_invariant(counterexample: &'r Counterexample) -> Self {
+        Self::Steps {
+            states: &counterexample.trace,
+            actions: &counterexample.actions,
+            violated_invariant: Some(counterexample.violated_invariant),
+            violated_property: None,
+        }
+    }
+
+    /// The first trace recorded under [`CheckerConfig::continue_on_violation`], as the report
+    /// shows them: that of a property before that of an invariant.
+    fn first_recorded(stats: &'r CheckStats) -> Option<Self> {
+        let property = stats.property_violation_traces.first();
+        property
+            .map(Self::of_property)
+            .or_else(|| stats.violation_traces.first().map(Self::of_invariant))
+    }
+}
+
 impl CheckResult {
+    /// The trace that ends the run, or the first one recorded when it ends without any.
+    pub fn reported_trace(&self) -> Option<ReportedTrace<'_>> {
+        match self {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                Some(ReportedTrace::of_invariant(counterexample))
+            }
+            CheckResult::RefinementViolation(violation, _) => {
+                Some(ReportedTrace::steps(&violation.trace, &violation.actions))
+            }
+            CheckResult::PropertyViolation(violation, _) => {
+                Some(ReportedTrace::of_property(violation))
+            }
+            CheckResult::LivenessViolation(violation, _) => Some(ReportedTrace::Lasso(violation)),
+            CheckResult::Deadlock(trace, actions, _)
+            | CheckResult::NextError(_, trace, actions, ..)
+            | CheckResult::SuccessorError(_, _, trace, actions, ..)
+            | CheckResult::InvariantError(_, trace, actions, ..) => {
+                Some(ReportedTrace::steps(trace, actions))
+            }
+            CheckResult::Ok(stats)
+            | CheckResult::PostconditionFailure(_, stats)
+            | CheckResult::InitError(_, stats)
+            | CheckResult::LivenessError(_, stats)
+            | CheckResult::MaxStatesExceeded { stats, .. }
+            | CheckResult::MaxDepthExceeded { stats, .. }
+            | CheckResult::MaxTimeExceeded(stats) => ReportedTrace::first_recorded(stats),
+            CheckResult::NoInitialStates | CheckResult::PrepareError(_) => None,
+        }
+    }
+
     /// The statistics of a search that recorded violations, under
     /// [`CheckerConfig::continue_on_violation`], before the evaluation error it ended at.
     pub fn violations_before_error(&self) -> Option<&CheckStats> {
@@ -6271,62 +6353,94 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     }
 }
 
+/// The JSON that `--trace-json` writes: the states of a trace, each with the action that led to
+/// it, or for a liveness violation those before the cycle and those of the cycle.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_trace_json(
-    path: &std::path::Path,
-    trace: &[State],
-    actions: &[Option<Arc<str>>],
-    vars: &[Arc<str>],
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path)?;
-    writeln!(file, "{}", trace_to_json_with_actions(trace, actions, vars))
+fn reported_trace_json(trace: &ReportedTrace<'_>, vars: &[Arc<str>]) -> String {
+    match trace {
+        ReportedTrace::Steps {
+            states, actions, ..
+        } => trace_to_json_with_actions(states, actions, vars),
+        ReportedTrace::Lasso(violation) => format!(
+            r#"{{"property": {}, "prefix": {}, "cycle": {}}}"#,
+            json_string(&violation.property),
+            trace_to_json(&violation.prefix, vars),
+            trace_to_json(&violation.cycle, vars)
+        ),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_counterexample_json(
+pub fn write_trace_json(
     path: &std::path::Path,
-    cex: &Counterexample,
-    spec_path: Option<&str>,
+    trace: &ReportedTrace<'_>,
     vars: &[Arc<str>],
-    invariant_name: Option<&str>,
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
+    writeln!(file, "{}", reported_trace_json(trace, vars))
+}
 
-    let spec_file = spec_path
-        .map(json_string)
-        .unwrap_or_else(|| "null".to_string());
-    let inv_name = invariant_name
-        .map(json_string)
-        .unwrap_or_else(|| "null".to_string());
-    let vars_json: Vec<String> = vars.iter().map(|v| json_string(v)).collect();
-
-    let mut trace_entries: Vec<String> = Vec::new();
-    for (i, state) in cex.trace.iter().enumerate() {
-        let action = cex
-            .actions
-            .get(i)
-            .and_then(|a| a.as_ref())
-            .map(|s| json_string(s))
-            .unwrap_or_else(|| "null".to_string());
-        trace_entries.push(format!(
-            "{{\"action\": {}, \"state\": {}}}",
-            action,
-            state_to_json(state, vars)
-        ));
-    }
-
-    let json = format!(
-        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, "vars": [{}], "trace": [{}]}}"#,
-        spec_file,
-        inv_name,
-        cex.violated_invariant,
-        vars_json.join(", "),
-        trace_entries.join(", ")
-    );
-
-    writeln!(file, "{}", json)
+/// Writes `trace` for `--replay`. That of a liveness violation goes once around the cycle, back
+/// to its first state.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_counterexample_json(
+    path: &std::path::Path,
+    trace: &ReportedTrace<'_>,
+    spec_path: &str,
+    spec: &Spec,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    let (invariant, property, actions) = match trace {
+        ReportedTrace::Steps {
+            actions,
+            violated_invariant,
+            violated_property,
+            ..
+        } => (*violated_invariant, *violated_property, *actions),
+        ReportedTrace::Lasso(violation) => (None, Some(violation.property.as_str()), &[][..]),
+    };
+    let property = property
+        .map(|name| format!(r#""property": {}, "#, json_string(name)))
+        .unwrap_or_default();
+    let states: Vec<&State> = match trace {
+        ReportedTrace::Steps { states, .. } => states.iter().collect(),
+        ReportedTrace::Lasso(violation) => {
+            let around = violation
+                .cycle
+                .iter()
+                .skip(1)
+                .chain(violation.cycle.first());
+            violation.prefix.iter().chain(around).collect()
+        }
+    };
+    let null = || "null".to_string();
+    let entries: Vec<String> = states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| {
+            let action = actions.get(i).and_then(Option::as_deref);
+            format!(
+                "{{\"action\": {}, \"state\": {}}}",
+                action.map_or_else(null, json_string),
+                state_to_json(state, &spec.vars)
+            )
+        })
+        .collect();
+    let invariant_name = invariant
+        .and_then(|index| spec.invariant_names.get(index))
+        .and_then(Option::as_deref);
+    let vars: Vec<String> = spec.vars.iter().map(|name| json_string(name)).collect();
+    writeln!(
+        file,
+        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, {property}"vars": [{}], "trace": [{}]}}"#,
+        json_string(spec_path),
+        invariant_name.map_or_else(null, json_string),
+        invariant.map_or_else(null, |index| index.to_string()),
+        vars.join(", "),
+        entries.join(", ")
+    )
 }
 
 #[cfg(test)]
