@@ -392,6 +392,7 @@ pub enum ReportedTrace<'r> {
         states: &'r [State],
         actions: &'r [Option<Arc<str>>],
         violated_invariant: Option<usize>,
+        violated_property: Option<&'r str>,
     },
     Lasso(&'r LivenessViolation),
 }
@@ -402,6 +403,16 @@ impl<'r> ReportedTrace<'r> {
             states,
             actions,
             violated_invariant: None,
+            violated_property: None,
+        }
+    }
+
+    fn of_property(violation: &'r PropertyViolation) -> Self {
+        Self::Steps {
+            states: &violation.trace,
+            actions: &violation.actions,
+            violated_invariant: None,
+            violated_property: Some(&violation.property),
         }
     }
 
@@ -410,6 +421,7 @@ impl<'r> ReportedTrace<'r> {
             states: &counterexample.trace,
             actions: &counterexample.actions,
             violated_invariant: Some(counterexample.violated_invariant),
+            violated_property: None,
         }
     }
 
@@ -418,7 +430,7 @@ impl<'r> ReportedTrace<'r> {
     fn first_recorded(stats: &'r CheckStats) -> Option<Self> {
         let property = stats.property_violation_traces.first();
         property
-            .map(|violation| Self::steps(&violation.trace, &violation.actions))
+            .map(Self::of_property)
             .or_else(|| stats.violation_traces.first().map(Self::of_invariant))
     }
 }
@@ -434,7 +446,7 @@ impl CheckResult {
                 Some(ReportedTrace::steps(&violation.trace, &violation.actions))
             }
             CheckResult::PropertyViolation(violation, _) => {
-                Some(ReportedTrace::steps(&violation.trace, &violation.actions))
+                Some(ReportedTrace::of_property(violation))
             }
             CheckResult::LivenessViolation(violation, _) => Some(ReportedTrace::Lasso(violation)),
             CheckResult::Deadlock(trace, actions, _)
@@ -6377,14 +6389,18 @@ pub fn write_counterexample_json(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-    let (invariant, actions) = match trace {
+    let (invariant, property, actions) = match trace {
         ReportedTrace::Steps {
             actions,
             violated_invariant,
+            violated_property,
             ..
-        } => (*violated_invariant, *actions),
-        ReportedTrace::Lasso(_) => (None, &[][..]),
+        } => (*violated_invariant, *violated_property, *actions),
+        ReportedTrace::Lasso(violation) => (None, Some(violation.property.as_str()), &[][..]),
     };
+    let property = property
+        .map(|name| format!(r#""property": {}, "#, json_string(name)))
+        .unwrap_or_default();
     let states: Vec<&State> = match trace {
         ReportedTrace::Steps { states, .. } => states.iter().collect(),
         ReportedTrace::Lasso(violation) => {
@@ -6415,7 +6431,7 @@ pub fn write_counterexample_json(
     let vars: Vec<String> = spec.vars.iter().map(|name| json_string(name)).collect();
     writeln!(
         file,
-        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, "vars": [{}], "trace": [{}]}}"#,
+        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, {property}"vars": [{}], "trace": [{}]}}"#,
         json_string(spec_path),
         invariant_name.map_or_else(null, json_string),
         invariant.map_or_else(null, |index| index.to_string()),

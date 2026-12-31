@@ -55,7 +55,7 @@ fn trace_json_names_the_action_of_every_step() {
 const COUNTER: &str = "EXTENDS Naturals\nVARIABLE x\nInit == x = 0\nInc == x < 2 /\\ x' = x + 1\n\
                        Reset == x = 2 /\\ x' = 0\nNext == Inc \\/ Reset\n\
                        Spec == Init /\\ [][Next]_x /\\ WF_x(Next)\nDone == <>(x = 3)\n\
-                       Two == x # 2\nSmall == [][x' < 2]_x\nTrue == x < 3";
+                       Two == x # 2\nSmall == [][x' < 2]_x\nTrue == x < 3\nFails == x = 0 \\/ (<<7>>)[x + 1] = 7";
 
 const FAILS_AT_TWO: [(Option<&str>, i64); 3] = [(None, 0), (Some("Inc"), 1), (Some("Inc"), 2)];
 
@@ -128,6 +128,7 @@ fn a_run_that_continues_exports_the_first_trace_it_recorded() {
         assert_eq!(steps(&saved["trace"]), FAILS_AT_TWO, "{name}");
         assert_eq!(saved["invariant"].as_str(), invariant, "{name}");
         assert_eq!(saved["violated_invariant_index"].as_i64(), index, "{name}");
+        assert_eq!(saved["property"].is_null(), invariant.is_some(), "{name}");
     }
 }
 
@@ -150,6 +151,7 @@ fn a_liveness_violation_exports_its_prefix_and_cycle() {
         assert_eq!(cycle.len(), 3, "{engine}");
         let around: Vec<i64> = steps(&saved["trace"]).into_iter().map(|(_, x)| x).collect();
         assert_eq!(around.len(), prefix.len() + cycle.len(), "{engine}");
+        assert_eq!(saved["property"], "Done", "{engine}");
         assert_eq!(around[0], 0, "{engine}");
         for step in around.windows(2) {
             assert_eq!(step[1], (step[0] + 1) % 3, "{engine}: {around:?}");
@@ -165,4 +167,46 @@ fn a_run_without_a_trace_says_that_it_writes_none() {
     assert!(written.iter().all(serde_json::Value::is_null));
     let said = String::from_utf8_lossy(&output.stderr);
     assert_eq!(said.matches("the run has no trace").count(), 2, "{said}");
+}
+
+/// #304
+#[test]
+fn every_trace_can_be_saved() {
+    let spec = |rest: &str| format!("INIT Init\nNEXT Next\n{rest}\n");
+    let to_two = [(None, 0), (Some("Inc"), 1), (Some("Inc"), 2)];
+    for (name, cfg, length, property) in [
+        ("saved_property", spec("PROPERTY Small"), 3, Some("Small")),
+        (
+            "saved_deadlock",
+            "INIT Init\nNEXT Inc\nINVARIANT True\n".into(),
+            3,
+            None,
+        ),
+        ("saved_error", spec("INVARIANT Fails"), 2, None),
+    ] {
+        let (_, [trace, saved]) = exported(name, &cfg, &[]);
+        assert_eq!(steps(&trace), to_two[..length], "{name}");
+        assert_eq!(steps(&saved["trace"]), to_two[..length], "{name}");
+        assert_eq!(saved["property"].as_str(), property, "{name}");
+        assert!(saved["invariant"].is_null(), "{name}");
+    }
+}
+
+/// #304
+#[test]
+fn a_mode_that_exports_no_trace_says_so() {
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Two\n";
+    for (name, args) in [
+        ("validate", ["--validate"].as_slice()),
+        ("scenario", &["--scenario", "step: x' = 1"]),
+    ] {
+        let (output, written) = exported(name, cfg, args);
+        assert!(written.iter().all(serde_json::Value::is_null), "{name}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            said.matches("exports no trace").count(),
+            2,
+            "{name}: {said}"
+        );
+    }
 }

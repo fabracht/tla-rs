@@ -936,6 +936,25 @@ fn main() -> ExitCode {
         i += 1;
     }
 
+    let without_trace = [
+        (sweep.is_some(), "--sweep"),
+        (scenario_input.is_some(), "--scenario"),
+        (validate_only, "--validate"),
+        (list_invariants, "--list-invariants"),
+        (interactive_mode, "--interactive"),
+        (replay_path.is_some(), "--replay"),
+        (present_path.is_some(), "--present"),
+    ];
+    let trace_paths = [&config.trace_json_path, &save_counterexample_path];
+    if let Some((_, mode)) = without_trace.iter().find(|(is_given, _)| *is_given) {
+        for path in trace_paths.into_iter().flatten() {
+            eprintln!(
+                "Note: {mode} exports no trace, {} is not written",
+                path.display()
+            );
+        }
+    }
+
     tla_checker::eval::set_use_inference_engine(config.use_inference_engine);
     tla_checker::eval::set_allow_unassigned_stutter(config.allow_unassigned_stutter);
 
