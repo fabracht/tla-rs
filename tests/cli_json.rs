@@ -122,6 +122,52 @@ fn a_wrong_option_is_a_json_object() {
     run("option", &["--none"]).check(1, "unknown option: --none");
 }
 
+/// The modes that print a text for a person print the object after it.
+#[test]
+fn a_failure_of_a_mode_with_a_text_ends_with_a_json_object() {
+    let dir = std::env::temp_dir().join(format!("tla_cli_json_modes_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the folder is made");
+    let spec = GOOD.replace("VARIABLE x", "CONSTANT N\nVARIABLE x");
+    std::fs::write(dir.join("M.tla"), spec).expect("the spec is written");
+    std::fs::write(dir.join("bad.json"), "{").expect("the manifest is written");
+    let cases: [(&[&str], i32, &str); 5] = [
+        (&["M.tla", "--scenario", "step: TRUE"], 151, "N"),
+        (&["M.tla", "--scenario", "nothing"], 1, "scenario"),
+        (&["--present", "none.json", "--validate"], 1, "none.json"),
+        (
+            &["--present", "bad.json", "--export-md", "o.md"],
+            1,
+            "manifest JSON parse error",
+        ),
+        (
+            &["--present", "bad.json", "--export-html", "o.html"],
+            1,
+            "manifest JSON parse error",
+        ),
+    ];
+    let reports = cases.map(|(args, status, error)| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .current_dir(&dir)
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("tla runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        (args, status, error, output.status.code(), stdout)
+    });
+    std::fs::remove_dir_all(&dir).expect("the folder is removed");
+    for (args, status, error, code, stdout) in reports {
+        let last = stdout.lines().last().unwrap_or_default();
+        let report: serde_json::Value = serde_json::from_str(last)
+            .unwrap_or_else(|e| panic!("{args:?} does not end with JSON ({e}):\n{stdout}"));
+        assert_eq!(code, Some(status), "{args:?}: {report}");
+        assert_eq!(report["status"], "error", "{args:?}: {report}");
+        let message = report["error"].as_str().unwrap_or_default();
+        assert!(message.contains(error), "{args:?}: {report}");
+        assert!(!message.starts_with("error: "), "{args:?}: {report}");
+    }
+}
+
 #[test]
 fn a_failure_without_json_leaves_standard_output_empty() {
     let output = Command::new(env!("CARGO_BIN_EXE_tla"))

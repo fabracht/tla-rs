@@ -37,14 +37,21 @@ fn is_likely_subcommand(arg: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_validate(manifest_path: &Path) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn loaded_manifest(path: &Path) -> Result<Manifest, Failure> {
+    Manifest::load(path).map_err(Failure::labelled)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_walkthrough(path: &Path, text: &str) -> Result<(), Failure> {
+    fs::write(path, text)
+        .map_err(|e| Failure::usage(format!("failed to write {}: {e}", path.display())))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_present_validate(manifest_path: &Path) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
 
     if let Some(title) = &manifest.title {
@@ -84,67 +91,45 @@ fn run_present_validate(manifest_path: &Path) -> ExitCode {
 
     if all_passed {
         println!("all beats passed");
-        ExitCode::SUCCESS
+        Ok(ExitCode::SUCCESS)
     } else {
         println!("some beats failed");
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_export(manifest_path: &Path, out_path: &Path) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn run_present_export(manifest_path: &Path, out_path: &Path) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let (markdown, all_passed) = render_doc(dir, &manifest);
-    if let Err(e) = fs::write(out_path, markdown) {
-        eprintln!("failed to write {}: {}", out_path.display(), e);
-        return ExitCode::FAILURE;
-    }
-    println!("wrote {}", out_path.display());
-    if all_passed {
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("note: some beats did not pass their expectations");
-        ExitCode::SUCCESS
-    }
+    write_walkthrough(out_path, &markdown)?;
+    note_failed_beats(all_passed);
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_export_html(manifest_path: &Path, out_path: &Path, explorable: bool) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn run_present_export_html(
+    manifest_path: &Path,
+    out_path: &Path,
+    explorable: bool,
+) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let (html, all_passed) = if explorable {
-        match render_explorable(dir, &manifest) {
-            Ok(result) => result,
-            Err(e) => {
-                eprintln!("error: {}", e);
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        render_html(dir, &manifest)
+    let (html, all_passed) = match explorable {
+        true => render_explorable(dir, &manifest).map_err(Failure::labelled)?,
+        false => render_html(dir, &manifest),
     };
-    if let Err(e) = fs::write(out_path, html) {
-        eprintln!("failed to write {}: {}", out_path.display(), e);
-        return ExitCode::FAILURE;
-    }
-    println!("wrote {}", out_path.display());
+    write_walkthrough(out_path, &html)?;
+    note_failed_beats(all_passed);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_failed_beats(all_passed: bool) {
     if !all_passed {
         eprintln!("note: some beats did not pass their expectations");
     }
-    ExitCode::SUCCESS
 }
 
 fn format_value_short(val: &Value) -> String {
@@ -468,6 +453,14 @@ impl Failure {
 
     fn usage(error: impl Into<String>) -> Self {
         Self::new(ExitStatus::Failure, error)
+    }
+
+    /// A failure that standard error shows after `error: `.
+    fn labelled(error: String) -> Self {
+        Self {
+            shown: format!("error: {error}"),
+            ..Self::usage(error)
+        }
     }
 
     fn with_hint(self, hint: impl std::fmt::Display) -> Self {
@@ -942,13 +935,13 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(manifest_path) = present_path {
         if let Some(out) = export_html_path {
-            return Ok(run_present_export_html(&manifest_path, &out, explorable));
+            return run_present_export_html(&manifest_path, &out, explorable);
         }
         if let Some(out) = export_md_path {
-            return Ok(run_present_export(&manifest_path, &out));
+            return run_present_export(&manifest_path, &out);
         }
         if validate_only {
-            return Ok(run_present_validate(&manifest_path));
+            return run_present_validate(&manifest_path);
         }
         return match run_presentation(&manifest_path) {
             Ok(()) => Ok(ExitCode::SUCCESS),
@@ -1264,8 +1257,11 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                report_prepare_error(&error, &spec, &source, &colors);
-                return Ok(exit_with(error.exit_status()));
+                return Err(Failure {
+                    status: error.exit_status(),
+                    error: error.describe(&spec),
+                    shown: prepare_diagnostic(&error, &spec).render_colored(&source, &colors),
+                });
             }
         };
         match execute_scenario_with(&spec, &scenario, &env, &defs) {
@@ -1724,7 +1720,10 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
         }
-        CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
+        CheckResult::PrepareError(error) => {
+            let diag = prepare_diagnostic(&error, &spec);
+            eprintln!("{}", diag.render_colored(&source, &colors));
+        }
     }
     if !counted_before_end.is_empty() {
         println!();
@@ -1910,17 +1909,10 @@ fn print_violations_before_end(stats: &CheckStats) {
     print_violation_breakdown(stats);
 }
 
-fn report_prepare_error(
-    error: &PrepareSpecError,
-    spec: &Spec,
-    source: &Source,
-    colors: &ColorConfig,
-) {
+fn prepare_diagnostic(error: &PrepareSpecError, spec: &Spec) -> Diagnostic {
     match error {
         PrepareSpecError::InstanceError(e) => {
-            let diag =
-                eval_error_to_diagnostic(e).with_note("error occurred while evaluating instance");
-            eprintln!("{}", diag.render_colored(source, colors));
+            eval_error_to_diagnostic(e).with_note("error occurred while evaluating instance")
         }
         PrepareSpecError::MissingConstants(missing) => {
             let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
@@ -1929,66 +1921,43 @@ fn report_prepare_error(
                 .map(|c| format!("--constant {}=VALUE", c))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
-                .with_help(format!("provide values with {}", example));
-            eprintln!("{}", diag.render_colored(source, colors));
+            Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
+                .with_help(format!("provide values with {}", example))
         }
         PrepareSpecError::AssumeViolation(idx) => {
             let assume = spec.describe_assume(*idx);
-            let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
+            Diagnostic::error("ASSUME constraint evaluated to FALSE")
                 .with_note(format!(
                     "{assume} is not satisfied by current constant values"
                 ))
-                .with_help("check that --constant values satisfy all ASSUME constraints");
-            eprintln!("{}", diag.render_colored(source, colors));
+                .with_help("check that --constant values satisfy all ASSUME constraints")
         }
         PrepareSpecError::AssumeError(idx, e) => {
             let assume = spec.describe_assume(*idx);
-            let diag = eval_error_to_diagnostic(e)
-                .with_note(format!("error occurred while evaluating {assume}"));
-            eprintln!("{}", diag.render_colored(source, colors));
+            eval_error_to_diagnostic(e)
+                .with_note(format!("error occurred while evaluating {assume}"))
         }
         PrepareSpecError::InvalidSymmetry(name, reason) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
-                    .render_colored(source, colors)
-            );
+            Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
         }
-        PrepareSpecError::NonModelValueSymmetry(name, members) => {
-            let diag = Diagnostic::error(format!(
-                "symmetry set '{}' contains values that are not model values",
-                name
-            ))
-            .with_note(format!("not model values: {}", members.join(", ")))
-            .with_help(
-                "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
+        PrepareSpecError::NonModelValueSymmetry(name, members) => Diagnostic::error(format!(
+            "symmetry set '{}' contains values that are not model values",
+            name
+        ))
+        .with_note(format!("not model values: {}", members.join(", ")))
+        .with_help(
+            "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
                  elements; make them model values in the cfg (CONSTANT S = {a, b}, or \
                  CONSTANT a = a) rather than numbers or strings"
-                    .to_string(),
-            );
-            eprintln!("{}", diag.render_colored(source, colors));
-        }
+                .to_string(),
+        ),
         PrepareSpecError::RefinementConfigError(message)
         | PrepareSpecError::ModuleParse(message)
         | PrepareSpecError::LivenessProperty(message)
         | PrepareSpecError::ConstantSubstitution(message)
-        | PrepareSpecError::FalseConstant(message) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(message).render_colored(source, colors)
-            );
-        }
-        PrepareSpecError::ConstantPostcondition(_) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(error.describe(spec)).render_colored(source, colors)
-            );
-        }
-        PrepareSpecError::MissingInit => {
-            let diag = Diagnostic::error(MISSING_INIT_MESSAGE)
-                .with_note("error occurred while evaluating Init");
-            eprintln!("{}", diag.render_colored(source, colors));
-        }
+        | PrepareSpecError::FalseConstant(message) => Diagnostic::error(message),
+        PrepareSpecError::ConstantPostcondition(_) => Diagnostic::error(error.describe(spec)),
+        PrepareSpecError::MissingInit => Diagnostic::error(MISSING_INIT_MESSAGE)
+            .with_note("error occurred while evaluating Init"),
     }
 }
