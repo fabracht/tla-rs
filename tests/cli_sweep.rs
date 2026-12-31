@@ -80,3 +80,34 @@ fn a_swept_constant_is_not_what_the_cfg_replaces_it_by() {
         assert_eq!(stdout.matches(&error).count(), 1, "{constant}: {stdout}");
     }
 }
+
+/// With `--json` a sweep prints one object with what a run of each value prints.
+#[test]
+fn a_sweep_with_json_is_one_object() {
+    let sweep = |values: &str, more: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+            .args(["test_cases/sweep/Errors.tla", "--allow-deadlock", "--json"])
+            .args(["--count-satisfying", "Low", "--sweep", values])
+            .args(more)
+            .output()
+            .expect("tla runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+        (output.status.code(), report)
+    };
+    let (code, report) = sweep("N=1;4", &[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["constant"], "N");
+    let runs = report["runs"].as_array().expect("a list of runs");
+    assert_eq!(runs.len(), 2, "{report}");
+    assert_eq!(runs[0]["value"], 1);
+    assert_eq!(runs[0]["result"]["status"], "init_error");
+    assert_eq!(runs[1]["value"], 4);
+    assert_eq!(runs[1]["result"]["status"], "ok");
+    assert_eq!(runs[1]["result"]["stats"]["states_explored"], 2);
+    assert_eq!(runs[1]["result"]["properties"][0]["name"], "Low");
+    assert_eq!(runs[1]["result"]["properties"][0]["satisfied"], 1);
+    let (code, report) = sweep("N=4;5", &[]);
+    assert_eq!(code, Some(0), "{report}");
+}

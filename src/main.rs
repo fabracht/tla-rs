@@ -15,7 +15,7 @@ use tla_checker::checker::{
     PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
     check_result_to_json, eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
     format_trace_with_diffs, format_value, no_behavior_warning, prepare_spec,
-    unchecked_predicate_warning, write_counterexample_json, write_trace_json,
+    unchecked_predicate_warning, value_to_json, write_counterexample_json, write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
@@ -260,6 +260,40 @@ fn ended_early(result: &CheckResult) -> bool {
     }
 }
 
+/// The JSON object of a sweep: what a run with `--json` prints, for each value.
+fn sweep_to_json(sweep_name: &str, runs: &[SweepRun]) -> String {
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            format!(
+                r#"{{"value": {}, "result": {}}}"#,
+                value_to_json(&run.value),
+                check_result_to_json(&run.result, &run.spec)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"constant": {}, "runs": [{}]}}"#,
+        value_to_json(&Value::Str(sweep_name.into())),
+        runs.join(", ")
+    )
+}
+
+/// The check of a specification with one of the values of a sweep.
+struct SweepRun {
+    value: Value,
+    label: String,
+    spec: Spec,
+    result: CheckResult,
+}
+
+impl SweepRun {
+    fn found_something_wrong(&self) -> bool {
+        extract_stats(&self.result).is_none_or(|stats| stats.violation_count > 0)
+            || !sweep_failures(&self.result, &self.spec).is_empty()
+    }
+}
+
 /// The part of a row of a sweep's table with the counts of `prop_names`.
 fn counted_columns(stats: &CheckStats, prop_names: &[Arc<str>], width: usize) -> String {
     let column = |name: &Arc<str>| {
@@ -288,46 +322,69 @@ fn run_sweep(
     sweep_name: &str,
     sweep_values: &[Value],
 ) -> ExitCode {
-    println!("Sweep: {} across {} values", sweep_name, sweep_values.len());
-    println!();
+    let shows_table = !config.json_output;
+    if shows_table {
+        println!("Sweep: {} across {} values", sweep_name, sweep_values.len());
+        println!();
+    }
 
-    let mut results: Vec<(String, CheckResult)> = Vec::new();
+    let mut runs: Vec<SweepRun> = Vec::new();
 
     for val in sweep_values {
         let label = format_value_short(val);
         let mut domains = base_domains.clone();
         domains.insert(sweep_name.into(), val.clone());
-        let spec = &with_operator_value(spec, sweep_name, val);
+        let spec = with_operator_value(spec, sweep_name, val);
 
-        println!("  {}={} ...", sweep_name, label);
-        let result = check(spec, &domains, config);
+        if shows_table {
+            println!("  {}={} ...", sweep_name, label);
+        }
+        let result = check(&spec, &domains, config);
         for message in tla_checker::eval::run_warnings()
             .into_iter()
-            .chain(no_behavior_warning(spec, &result))
+            .chain(no_behavior_warning(&spec, &result))
         {
             eprintln!("    Warning: {message}");
         }
 
-        if let Some(stats) = extract_stats(&result) {
-            println!(
-                "    {} states, {} transitions, {:.1}s",
-                stats.states_explored, stats.transitions, stats.elapsed_secs
-            );
-        } else {
-            println!("    error");
+        if shows_table {
+            match extract_stats(&result) {
+                Some(stats) => println!(
+                    "    {} states, {} transitions, {:.1}s",
+                    stats.states_explored, stats.transitions, stats.elapsed_secs
+                ),
+                None => println!("    error"),
+            }
         }
 
-        results.push((label, result));
+        runs.push(SweepRun {
+            value: val.clone(),
+            label,
+            spec,
+            result,
+        });
     }
 
+    if shows_table {
+        print_sweep_table(sweep_name, &runs, &config.count_properties);
+    } else {
+        println!("{}", sweep_to_json(sweep_name, &runs));
+    }
+
+    if runs.iter().any(SweepRun::found_something_wrong) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn print_sweep_table(sweep_name: &str, runs: &[SweepRun], prop_names: &[Arc<str>]) {
     println!();
 
-    let prop_names: Vec<Arc<str>> = config.count_properties.clone();
-
     let col_width = 14;
-    let name_width = results
+    let name_width = runs
         .iter()
-        .map(|(label, _)| label.len())
+        .map(|run| run.label.len())
         .max()
         .unwrap_or(5)
         .max(sweep_name.len())
@@ -338,7 +395,7 @@ fn run_sweep(
     print!(" | {:>w$}", "transitions", w = col_width);
     print!(" | {:>w$}", "max_depth", w = col_width);
     print!(" | {:>w$}", "time", w = col_width);
-    for prop in &prop_names {
+    for prop in prop_names {
         print!(" | {:>w$}", prop.as_ref(), w = col_width);
     }
     println!();
@@ -355,8 +412,13 @@ fn run_sweep(
         + prop_names.len() * (3 + col_width);
     println!("{}", "-".repeat(separator_width));
 
-    let mut any_error = false;
-    for (label, result) in &results {
+    for run in runs {
+        let SweepRun {
+            label,
+            spec,
+            result,
+            ..
+        } = run;
         let counted_stats = extract_stats(result).or(result.stats_before_error());
         if let Some(stats) = extract_stats(result) {
             print!("{:>width$}", label, width = name_width);
@@ -364,17 +426,15 @@ fn run_sweep(
             print!(" | {:>w$}", stats.transitions, w = col_width);
             print!(" | {:>w$}", stats.max_depth_reached, w = col_width);
             print!(" | {:>w$.3}s", stats.elapsed_secs, w = col_width - 1);
-            println!("{}", counted_columns(stats, &prop_names, col_width));
-            any_error |= stats.violation_count > 0;
+            println!("{}", counted_columns(stats, prop_names, col_width));
         } else {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", "ERROR", w = col_width);
             if let Some(stats) = counted_stats {
                 let blank = format!(" | {:>w$}", "", w = col_width).repeat(3);
-                print!("{blank}{}", counted_columns(stats, &prop_names, col_width));
+                print!("{blank}{}", counted_columns(stats, prop_names, col_width));
             }
             println!();
-            any_error = true;
         }
         if let Some(stats) = counted_stats
             && ended_early(result)
@@ -390,20 +450,12 @@ fn run_sweep(
                 println!("  {}: {errors}", property.name);
             }
         }
-        let failures = sweep_failures(result, spec);
-        for failure in &failures {
+        for failure in sweep_failures(result, spec) {
             println!("  {failure}");
         }
-        any_error |= !failures.is_empty();
     }
 
     println!();
-
-    if any_error {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
 fn print_spec_header(spec_path: &str, spec: &Spec) {
