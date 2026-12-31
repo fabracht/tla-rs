@@ -8023,6 +8023,9 @@ fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
         ("symmetry_sequences", "must be permutations"),
         ("symmetry_numbers", "must be permutations"),
+        ("symmetry_negated_number", "must be permutations"),
+        ("symmetry_range", "must be permutations"),
+        ("symmetry_number_constant", "must be permutations"),
         ("symmetry_variable", "reads a state variable"),
         ("symmetry_variable_set", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),

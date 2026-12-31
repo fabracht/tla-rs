@@ -50,7 +50,12 @@ fn a_module_does_not_see_the_names_of_its_importer() {
                  {STILL}\nInv == {uses} = {uses}"
             );
             let modules = [("User", used), ("Given", "CONSTANT c\nValue == c")];
-            let (code, text) = check(name, &modules, &root, "INVARIANT Inv");
+            let (code, text) = check(
+                &format!("imported_{name}"),
+                &modules,
+                &root,
+                "INVARIANT Inv",
+            );
             assert_eq!(code, Some(REFUSED), "{name}: {text}");
             assert!(
                 text.contains("module User: Unknown operator"),
@@ -103,7 +108,7 @@ fn the_operators_of_bits_have_to_be_imported() {
 }
 
 /// A misspelled name is found where nothing evaluates it (#327), and a name is unknown before its
-/// definition (#335).
+/// definition (#335) and in it (#591). `\supset` and `\supseteq` have no meaning of their own (#643).
 #[test]
 fn an_unknown_name_is_found_before_the_run() {
     for (name, unit, message) in [
@@ -164,6 +169,21 @@ fn an_unknown_name_is_found_before_the_run() {
             "`F` (line 6): it is used in its own definition",
         ),
         (
+            "tuple_itself",
+            "a == <<x, a>>\nBad == UNCHANGED a",
+            "`a` (line 6): it is used in its own definition",
+        ),
+        (
+            "superset",
+            "Bad == {1, 2} \\supset {1}",
+            "`\\supset` (line 6)",
+        ),
+        (
+            "superset_or_equal",
+            "Bad == {1, 2} \\supseteq {1}",
+            "`\\supseteq` (line 6)",
+        ),
+        (
             "instance_itself",
             "J == INSTANCE Given WITH c <- J!Value",
             "`J` (line 6): it is used in its own definition",
@@ -196,7 +216,7 @@ fn an_unknown_name_is_found_before_the_run() {
             ""
         };
         let modules = [("Given", "CONSTANT c\nValue == c")];
-        let (code, text) = check(name, &modules, &root, cfg);
+        let (code, text) = check(&format!("unknown_{name}"), &modules, &root, cfg);
         assert_eq!(code, Some(REFUSED), "{name}: {text}");
         assert!(text.contains(message), "{name}: {text}");
     }
@@ -308,7 +328,7 @@ fn names_known_where_they_stand_are_accepted() {
             "EXTENDS Holder\nVARIABLE x\nInit == x = 0 /\\ y = 0\nNext == UNCHANGED <<x, y>>\n{unit}"
         );
         let cfg = format!("CONSTANT C = 7\n{cfg}");
-        let (code, text) = check(name, &modules, &root, &cfg);
+        let (code, text) = check(&format!("known_{name}"), &modules, &root, &cfg);
         assert_eq!(code, Some(ACCEPTED), "{name}: {text}");
     }
 }
