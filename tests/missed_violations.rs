@@ -929,3 +929,14 @@ fn an_operator_passed_on_primes_the_variable_it_is_applied_to() {
         }
     }
 }
+
+/// A step that takes a next value from the empty set has no successor (#807), as in TLC.
+#[test]
+fn an_empty_set_of_next_values_gives_no_step() {
+    let root = "VARIABLE x\nInit == x = 0\nNext == x' \\in {}";
+    for (engine, code, printed) in check_root("empty_next", "Unused == TRUE", root, "") {
+        assert_eq!(code, Some(0), "{engine}: {printed}");
+        let counts = "1 states generated, 1 distinct states found";
+        assert!(printed.contains(counts), "{engine}: {printed}");
+    }
+}

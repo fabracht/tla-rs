@@ -266,3 +266,25 @@ fn a_sweep_warns_for_the_value_without_states() {
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     assert_eq!(run.stderr.matches(WARNING).count(), 1, "{}", run.stderr);
 }
+
+/// In a module without variables too, a conjunction inside a list item or parentheses is split
+/// (#695).
+#[test]
+fn a_nested_false_conjunct_is_reported_in_a_module_without_variables() {
+    for specification in ["Listed", "ListedByWord", "Parenthesized"] {
+        let name = format!("empty_init_nested_{specification}.cfg");
+        let cfg = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let constants: String = ('C'..='M')
+            .map(|constant| format!("CONSTANT {constant} = TRUE\n"))
+            .collect();
+        std::fs::write(&cfg, format!("SPECIFICATION {specification}\n{constants}")).unwrap();
+        let run = run("test_cases/empty_init/Constants.tla", &cfg, "walker", &[]);
+        assert_eq!(run.status, Some(151), "{specification}: {}", run.stdout);
+        let error = "the spec is trivially false because Exceeds is false";
+        assert!(
+            run.stderr.contains(error),
+            "{specification}: {}",
+            run.stderr
+        );
+    }
+}
