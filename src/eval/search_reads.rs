@@ -357,6 +357,14 @@ pub(crate) fn calls_instance(
 
 /// The names that `expr` uses and that neither it nor one of `params` binds, instances among them.
 pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>> {
+    free_uses(expr, params)
+        .into_iter()
+        .map(|used| used.instance.unwrap_or(used.name))
+        .collect()
+}
+
+/// [`free_names`] with the operators that `expr` uses of instances.
+pub(crate) fn free_uses(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Use> {
     let mut search = Search {
         is_sought: &|_| false,
         is_left_out: &|_| false,
@@ -364,11 +372,7 @@ pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>>
         in_constant: false,
     };
     search.finds(expr, &mut params.to_vec());
-    search
-        .pending
-        .into_iter()
-        .map(|used| used.instance.unwrap_or(used.name))
-        .collect()
+    search.pending.into_iter().collect()
 }
 
 fn reads_search_itself(expr: &Expr) -> bool {
@@ -488,16 +492,16 @@ impl GivenInstances {
 /// A name an expression uses that nothing in the expression binds, or an operator of an
 /// instance, with the bound names that the instance reads when a `LET` declares it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
-    instance: Option<Arc<str>>,
-    name: Arc<str>,
-    bound: BTreeSet<Arc<str>>,
+pub(crate) struct Use {
+    pub(crate) instance: Option<Arc<str>>,
+    pub(crate) name: Arc<str>,
+    pub(crate) bound: BTreeSet<Arc<str>>,
     /// Whether an [`Expr::RandomConstant`] uses it, whose choices do not change in the run.
-    in_constant: bool,
+    pub(crate) in_constant: bool,
 }
 
 impl Use {
-    fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
+    pub(crate) fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
         Self {
             instance: None,
             name: name.clone(),

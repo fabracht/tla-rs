@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value};
 use crate::eval::{
-    Definitions, EvalError, StateReads, after_step_from, eval, free_names, resolved_abstract_state,
+    Definitions, EvalError, StateReads, after_step_from, eval, resolved_abstract_state,
     resolved_instance_def_names, state_reads,
 };
 use crate::intern::primed_name;
@@ -57,55 +57,44 @@ pub struct AbstractState {
     pub constants: Vec<Arc<str>>,
     /// The constants with parameters.
     pub operators: Vec<Arc<str>>,
+    /// The definitions of the root module that the cfg puts in place of others and a nested module
+    /// uses, which read variables that the module sees around it.
+    pub replacements: Vec<Arc<str>>,
 }
 
-/// The state of an abstract `module` with these `definitions`: the variables it declares, and of
-/// its constants and of what a module around it declares, the names that its `Init` or `Next`
-/// uses. All of them if these use a name that is not known here.
-pub(crate) fn abstract_state(module: &Spec, definitions: &Definitions) -> AbstractState {
-    if module.constants.is_empty() && module.nested.is_none() {
-        return AbstractState {
-            variables: module.vars.clone(),
-            ..AbstractState::default()
-        };
-    }
-    let used = names_used(definitions, |name| may_select(definitions, name));
-    let all_known = used.iter().all(|name| {
-        definitions.contains_key(name)
-            || module.vars.contains(name)
-            || module.constants.contains(name)
-    });
-    let is_used = |name: &Arc<str>| !all_known || used.contains(name);
+/// The definitions of an abstract module that can be its `Init` or `Next`.
+pub(crate) fn abstract_predicates(definitions: &Definitions) -> Vec<Arc<str>> {
+    let names = definitions.keys();
+    names
+        .filter(|name| may_select(definitions, name))
+        .cloned()
+        .collect()
+}
+
+/// The state of an abstract `module` whose `Init` and `Next` use the names `used`: its variables,
+/// and of its constants and of what a module around it declares, the used ones.
+pub(crate) fn abstract_state(module: &Spec, used: &BTreeSet<Arc<str>>) -> AbstractState {
     let is_own = |name: &Arc<str>| {
         let scope = module.nested.as_ref();
         scope.is_none_or(|scope| !scope.captured.contains(name))
     };
-    let variables = module.vars.iter().filter(|var| is_own(var) || is_used(var));
-    let constants = module.constants.iter().filter(|name| is_used(name));
+    let variables = module.vars.iter();
+    let constants = module.constants.iter().filter(|name| used.contains(*name));
     let (operators, constants) = constants
         .cloned()
         .partition(|name| module.constant_operators.contains_key(name));
+    let is_replacement =
+        |name: &&Arc<str>| !module.vars.contains(name) && !module.constants.contains(name);
+    let replacements = used.iter().filter(|_| module.nested.is_some());
     AbstractState {
-        variables: variables.cloned().collect(),
+        variables: variables
+            .filter(|var| is_own(var) || used.contains(*var))
+            .cloned()
+            .collect(),
         constants,
         operators,
+        replacements: replacements.filter(is_replacement).cloned().collect(),
     }
-}
-
-/// The names that the definitions for which `is_start` holds use, directly or through other
-/// `definitions`.
-fn names_used(definitions: &Definitions, is_start: impl Fn(&str) -> bool) -> BTreeSet<Arc<str>> {
-    let starts = definitions.keys().filter(|name| is_start(name));
-    let mut pending: Vec<Arc<str>> = starts.cloned().collect();
-    let mut used = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if used.insert(name.clone())
-            && let Some((params, body)) = definitions.get(&name)
-        {
-            pending.extend(free_names(body, params));
-        }
-    }
-    used
 }
 
 /// Pick the abstract module's `Init`/`Next` operator: prefer the exact canonical
@@ -189,7 +178,7 @@ impl RefinementSpec {
         let next_name = select_op(&names, "Next", is_next_name, alias)?;
 
         let state = resolved_abstract_state(alias).ok_or_else(|| {
-            format!("--check-refinement: the abstract module of `{alias}` has no variables")
+            format!("--check-refinement: the abstract module of `{alias}` was not resolved")
         })?;
         let given = |name: &Arc<str>| {
             let with = instance
@@ -207,6 +196,12 @@ impl RefinementSpec {
                 reads,
             })
         };
+        let read_by_replacements = state
+            .replacements
+            .iter()
+            .filter_map(|name| state_reads(&Expr::Var(name.clone()), &spec.vars, defs))
+            .flat_map(|reads| reads.variables)
+            .map(Expr::Var);
         let constants = state.constants.iter().map(|name| (name, true));
         let operators = state.operators.iter().map(|name| (name, false));
 
@@ -214,7 +209,12 @@ impl RefinementSpec {
             alias: alias.clone(),
             init_name,
             next_name,
-            mapping: state.variables.iter().map(given).collect(),
+            mapping: state
+                .variables
+                .iter()
+                .map(given)
+                .chain(read_by_replacements)
+                .collect(),
             constants: constants
                 .chain(operators)
                 .filter_map(|(name, has_value)| changing(name, has_value))

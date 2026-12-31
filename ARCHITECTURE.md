@@ -349,7 +349,7 @@ A cfg `SYMMETRY Name` is the value of `Name`, as TLC evaluates it (`checker::sym
 
 ### Refinement
 
-`refinement::RefinementSpec` resolves `Alias == INSTANCE M WITH ...` and, during the BFS, requires every initial state to satisfy `Alias!Init` and every transition to satisfy `Alias!Next` or leave the abstract variables, and the constants that `Init` or `Next` uses and the instance gives a changing expression, unchanged.
+`refinement::RefinementSpec` resolves `Alias == INSTANCE M WITH ...` and, during the BFS, requires every initial state to satisfy `Alias!Init` and every transition to satisfy `Alias!Next` or leave the abstract state unchanged (`refinement::AbstractState`): all variables of `M`, and the constants of `M` and the variables around a nested `M` that `Init` or `Next` uses. A constant counts only in a step that changes what its expression in the instance reads. `modules::Instanced::names_used` finds the used names when the instances are resolved, before the substitutions replace them, through the definitions and the named instances of `M`.
 
 ## Liveness
 

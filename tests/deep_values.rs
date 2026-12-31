@@ -853,3 +853,126 @@ fn a_primed_filter_reads_a_constant_definition_of_an_instance() {
         assert!(text.contains("3 distinct states"), "{engine}: {text}");
     }
 }
+
+/// The names that the abstract `Init` and `Next` use are found through the instances of the abstract
+/// module, and a name of the language or of a standard module is not one that could be a constant.
+#[test]
+fn the_constants_that_an_abstract_module_uses_are_found_through_its_instances() {
+    let leaf = "---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nNever == d = 99\n\
+                Ignores(a) == a = 98\nParts == /\\ d = 99\n         /\\ d = 98\n====\n\
+                ---- MODULE Between ----\nCONSTANT c\nL == INSTANCE Leaf WITH d <- c";
+    for (name, before, next, uses_c) in [
+        ("boolean", "", "c = 99 /\\ TRUE \\in BOOLEAN", true),
+        ("string", "", "c = 99 /\\ \"a\" \\in STRING", true),
+        (
+            "instance",
+            "J == INSTANCE Leaf WITH d <- c",
+            "J!Never",
+            true,
+        ),
+        (
+            "same_name",
+            "d == c + 1\nJ == INSTANCE Leaf",
+            "J!Never",
+            true,
+        ),
+        ("parameter", "J(d) == INSTANCE Leaf", "J(c)!Never", true),
+        (
+            "let",
+            "Of(p) == LET v == p + 1\n             J == INSTANCE Leaf WITH d <- v\n         IN J!Never",
+            "Of(c)",
+            true,
+        ),
+        ("path", "J == INSTANCE Between", "J!L!Never", true),
+        ("unnamed", "INSTANCE Between", "L!Never", true),
+        (
+            "local",
+            "LOCAL D == c\nLOCAL J == INSTANCE Leaf WITH d <- D",
+            "J!Never",
+            true,
+        ),
+        (
+            "in_with",
+            "K == INSTANCE Leaf WITH d <- c\nJ == INSTANCE Leaf WITH d <- IF K!Never THEN 1 ELSE c",
+            "J!Never",
+            true,
+        ),
+        ("part", "J == INSTANCE Leaf WITH d <- c", "J!Parts!1", true),
+        (
+            "not_used",
+            "J == INSTANCE Leaf WITH d <- c",
+            "J!Ignores(1)",
+            false,
+        ),
+    ] {
+        let module =
+            format!("CONSTANTS c, u\n{before}\nInit == TRUE\nNext == {next}\n====\n{leaf}");
+        let changed = if uses_c { PROPERTY_VIOLATED } else { HOLDS };
+        for (given, with, expected) in [
+            ("kept", "c <- x, u <- z", HOLDS),
+            ("changed", "c <- z, u <- x", changed),
+        ] {
+            let name = format!("through_{name}_{given}");
+            check_beside(&name, &module, "", with, expected);
+        }
+    }
+}
+
+/// So are the variables that a nested abstract module sees around it, also through an instance that
+/// the module around it declares.
+#[test]
+fn the_variables_that_a_nested_abstract_module_uses_are_found_through_instances() {
+    let around = "J == INSTANCE Leaf WITH d <- z";
+    for (name, before, own, next, expected) in [
+        ("boolean", "", "", "y = 99 /\\ TRUE \\in BOOLEAN", HOLDS),
+        (
+            "own",
+            "",
+            "J == INSTANCE Leaf WITH d <- y",
+            "J!Never",
+            HOLDS,
+        ),
+        (
+            "parameter",
+            "",
+            "J(p) == INSTANCE Leaf WITH d <- p",
+            "J(y)!Never",
+            HOLDS,
+        ),
+        ("around", around, "", "J!Never", PROPERTY_VIOLATED),
+        ("around_not_used", around, "", "J!Ignores(1)", HOLDS),
+    ] {
+        let body = format!(
+            "VARIABLE z\n{before}\n---- MODULE Inner ----\nVARIABLE y\n{own}\nInit == TRUE\n\
+             Next == {next}\n====\nI == INSTANCE Inner WITH y <- x\nInit == x = 1 /\\ z = 0\n\
+             Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+             ---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nNever == d = 99\nIgnores(a) == a = 98"
+        );
+        check_refinement(&format!("nested_through_{name}"), &body, expected);
+    }
+}
+
+/// A nested abstract module uses the variables that a definition reads which the cfg puts in place
+/// of one that it uses, and no others.
+#[test]
+fn a_nested_abstract_module_uses_what_a_replacement_reads() {
+    for (name, next, expected) in [
+        ("constant", "Early = 99", HOLDS),
+        ("operator", "Of(1) = 99", HOLDS),
+        ("read", "Beside = 99", PROPERTY_VIOLATED),
+    ] {
+        let body = format!(
+            "VARIABLE z\nEarly == 1\nBeside == 1\nOf(a) == a\n---- MODULE Inner ----\n\
+             Init == TRUE\nNext == {next}\n====\nI == INSTANCE Inner\nLate == x + 5\n\
+             LateBeside == z + 5\nLateOf(a) == a + x\nInit == x = 1 /\\ z = 0\n\
+             Next == x' = x /\\ z' = 1 - z\nInv == TRUE"
+        );
+        let cfg = "CONSTANTS Early <- Late Beside <- LateBeside Of <- LateOf";
+        let name = format!("replaced_later_{name}");
+        for engine in ENGINES {
+            let args = ["--check-refinement", "I"];
+            let (code, text) = run_with(cfg, &name, engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
