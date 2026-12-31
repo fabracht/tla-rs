@@ -248,9 +248,7 @@ pub fn is_action_enabled(
 }
 
 pub(crate) fn bind_state(env: &mut Env, names: &[Arc<str>], state: &State) {
-    for (name, value) in names.iter().zip(&state.values) {
-        env.insert(name.clone(), value.clone());
-    }
+    env.bind_each(names, &state.values);
 }
 
 pub fn state_to_env(state: &State, vars: &[Arc<str>]) -> Env {
@@ -265,11 +263,6 @@ pub(crate) fn env_to_next_state(
     vars: &[Arc<str>],
     primed_vars: &[Arc<str>],
 ) -> Result<State> {
-    let mut values = Vec::with_capacity(vars.len());
-    for primed in primed_vars {
-        if let Some(val) = env.get(primed) {
-            values.push(val.clone());
-        }
-    }
+    let values = env.values_of(primed_vars).flatten().cloned().collect();
     super::infinite_sets::state_of(vars, values)
 }

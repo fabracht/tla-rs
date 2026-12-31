@@ -669,9 +669,13 @@ pub enum Expr {
     RandomConstant(Arc<str>, Box<Expr>, Box<Expr>),
 }
 
+/// The value of each name in scope, in the order the names were bound.
 #[derive(Clone, Debug)]
 pub struct Env {
     entries: Vec<(Arc<str>, Value)>,
+    /// The [signature](crate::intern::signature) of each name, apart from the entries so that
+    /// a name is looked for among adjacent numbers.
+    signatures: Vec<u64>,
 }
 
 impl Default for Env {
@@ -684,19 +688,83 @@ impl Env {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            signatures: Vec::new(),
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             entries: Vec::with_capacity(cap),
+            signatures: Vec::with_capacity(cap),
         }
     }
 
     /// Where `key` is bound. The keys are distinct, so the search runs from the
     /// latest binding, which a bound variable or parameter usually is.
     fn position(&self, key: &Arc<str>) -> Option<usize> {
-        crate::intern::last_position(&self.entries, |(name, _)| name, key)
+        const LATEST: usize = 4;
+        let earlier = self.entries.len().saturating_sub(LATEST);
+        let is_key = |(name, _): &(Arc<str>, Value)| Arc::ptr_eq(name, key);
+        if let Some(index) = self.entries[earlier..].iter().rposition(is_key) {
+            return Some(earlier + index);
+        }
+        let signature = crate::intern::signature(key);
+        let mut end = self.signatures.len();
+        while let Some(index) = last_index_of(&self.signatures[..end], signature) {
+            let name = &self.entries[index].0;
+            if Arc::ptr_eq(name, key) || name == key {
+                return Some(index);
+            }
+            end = index;
+        }
+        None
+    }
+
+    /// Where `key` is bound, looked for first at `expected`: names that are bound in turn, as
+    /// the variables of a state are, stand next to each other.
+    fn position_from(&self, expected: usize, key: &Arc<str>) -> Option<usize> {
+        match self.entries.get(expected) {
+            Some((name, _)) if Arc::ptr_eq(name, key) => Some(expected),
+            _ => self.position(key),
+        }
+    }
+
+    /// The value of each of `names`.
+    pub(crate) fn values_of<'a>(
+        &'a self,
+        names: &'a [Arc<str>],
+    ) -> impl Iterator<Item = Option<&'a Value>> {
+        let mut expected = 0;
+        names.iter().map(move |name| {
+            let index = self.position_from(expected, name)?;
+            expected = index + 1;
+            Some(&self.entries[index].1)
+        })
+    }
+
+    /// Binds `key`, which has no value, to `value`.
+    pub(crate) fn bind_new(&mut self, key: Arc<str>, value: Value) {
+        debug_assert!(self.position(&key).is_none(), "{key} has a value");
+        self.signatures.push(crate::intern::signature(&key));
+        self.entries.push((key, value));
+    }
+
+    /// Binds each of `names` to its value among `values`.
+    pub(crate) fn bind_each(&mut self, names: &[Arc<str>], values: &[Value]) {
+        let mut expected = 0;
+        for (name, value) in names.iter().zip(values) {
+            let index = match self.position_from(expected, name) {
+                Some(index) => {
+                    self.entries[index].1 = value.clone();
+                    index
+                }
+                None => {
+                    self.bind_new(name.clone(), value.clone());
+                    self.entries.len() - 1
+                }
+            };
+            expected = index + 1;
+        }
     }
 
     pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
@@ -707,7 +775,7 @@ impl Env {
         match self.position(&key) {
             Some(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
             None => {
-                self.entries.push((key, value));
+                self.bind_new(key, value);
                 None
             }
         }
@@ -715,6 +783,7 @@ impl Env {
 
     pub fn remove(&mut self, key: &Arc<str>) -> Option<Value> {
         let index = self.position(key)?;
+        self.signatures.remove(index);
         Some(self.entries.remove(index).1)
     }
 
@@ -770,8 +839,32 @@ impl FromIterator<(Arc<str>, Value)> for Env {
             },
             "Env::from_iter called with duplicate keys"
         );
-        Self { entries }
+        let signatures = entries
+            .iter()
+            .map(|(name, _)| crate::intern::signature(name))
+            .collect();
+        Self {
+            entries,
+            signatures,
+        }
     }
+}
+
+/// The index of the last of `signatures` that is `wanted`. Those of a chunk are compared
+/// together, which the compiler does several at a time.
+fn last_index_of(signatures: &[u64], wanted: u64) -> Option<usize> {
+    const TOGETHER: usize = 8;
+    let mut end = signatures.len();
+    while let Some(chunk) = signatures[..end].last_chunk::<TOGETHER>() {
+        if chunk
+            .iter()
+            .fold(false, |found, &one| found | (one == wanted))
+        {
+            break;
+        }
+        end -= TOGETHER;
+    }
+    signatures[..end].iter().rposition(|&one| one == wanted)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3060,7 +3153,80 @@ pub struct InvariantViolationInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::Expr;
+    use std::sync::Arc;
+
+    use super::{Env, Expr, Value, last_index_of};
+
+    fn names(texts: &[&str]) -> Vec<Arc<str>> {
+        texts.iter().map(|&text| text.into()).collect()
+    }
+
+    fn number(value: &Value) -> i64 {
+        match value {
+            Value::Int(number) => *number,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_is_found_among_names_with_the_same_length_and_last_bytes() {
+        let texts = ["a_counter", "b_counter", "c", "d", "e", "f", "g_counter"];
+        let mut env = Env::new();
+        for (value, name) in names(&texts).into_iter().enumerate() {
+            assert!(env.insert(name, Value::Int(value as i64)).is_none());
+        }
+        let found = |env: &Env, text: &str| env.get(&text.into()).map(number);
+        assert_eq!(
+            texts.map(|text| found(&env, text)),
+            [0, 1, 2, 3, 4, 5, 6].map(Some)
+        );
+        assert_eq!(found(&env, "h_counter"), None);
+        assert_eq!(env.remove(&"b_counter".into()).map(|v| number(&v)), Some(1));
+        assert_eq!(found(&env, "a_counter"), Some(0));
+        assert_eq!(found(&env, "b_counter"), None);
+        assert_eq!(found(&env, "g_counter"), Some(6));
+        assert_eq!(
+            env.insert("c".into(), Value::Int(9)).map(|v| number(&v)),
+            Some(2)
+        );
+        assert_eq!(found(&env, "c"), Some(9));
+    }
+
+    #[test]
+    fn names_bound_together_are_read_together_in_any_order() {
+        let bound = names(&["x", "y", "z", "u", "v", "w"]);
+        let values: Vec<Value> = (0..6).map(Value::Int).collect();
+        let mut env: Env = [("y".into(), Value::Int(7)), ("k".into(), Value::Int(8))]
+            .into_iter()
+            .collect();
+        env.bind_each(&bound, &values);
+        let read = |texts: &[&str]| {
+            let values = |names: &[Arc<str>]| {
+                let found = env.values_of(names);
+                found.map(|value| value.map(number)).collect::<Vec<_>>()
+            };
+            values(&names(texts))
+        };
+        assert_eq!(read(&["x", "y", "z"]), [Some(0), Some(1), Some(2)]);
+        assert_eq!(
+            read(&["w", "none", "k", "x"]),
+            [Some(5), None, Some(8), Some(0)]
+        );
+        assert_eq!(env.iter().count(), 7);
+    }
+
+    #[test]
+    fn the_last_of_equal_signatures_is_found_in_and_before_whole_chunks() {
+        for length in 0..20 {
+            for place in 0..length {
+                let mut signatures = vec![0; length];
+                signatures[place] = 1;
+                assert_eq!(last_index_of(&signatures, 1), Some(place));
+                assert_eq!(last_index_of(&signatures, 2), None);
+            }
+            assert_eq!(last_index_of(&vec![1; length], 1), length.checked_sub(1));
+        }
+    }
 
     /// The parser inlines definitions, so the expressions of a spec can be a large
     /// part of the memory of a run.
