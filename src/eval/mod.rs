@@ -104,6 +104,7 @@ pub(crate) use self::constant_expressions::{
     weak_collection,
 };
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, held_value, operator_call};
+pub(crate) use self::expansions::{Origin, kept_for_run};
 pub(crate) use self::global_state::copy_let_instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::global_state::definitions_of_instances;

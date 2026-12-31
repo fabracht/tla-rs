@@ -5,6 +5,7 @@ use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -19,7 +20,7 @@ use crate::ast::{
 use crate::conditions::{Condition, Conditions};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Generated,
-    InitialStates, Observed, Observer, ReadRegisters, RunTime, Successors, bind_state,
+    InitialStates, Observed, Observer, Origin, ReadRegisters, RunTime, Successors, bind_state,
     contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
     expr_references, loads_tlcext, make_primed_names, observed_initial_states,
     observed_next_states, reads_variables, set_checker_level, set_initial_states, track_trace,
@@ -2063,6 +2064,7 @@ fn check_prepared(
             && let Err(e) = expand_action_property(
                 name,
                 formula,
+                Origin::Written,
                 &spec.vars,
                 &domains,
                 &defs,
@@ -3432,8 +3434,8 @@ fn record_invariant_violation(
 
 struct ActionPropertyCheck {
     name: Arc<str>,
-    action: Expr,
-    subscript: Expr,
+    action: Rc<Expr>,
+    subscript: Rc<Expr>,
 }
 
 /// Instantiate each `\A x \in S` around a `[][A]_v` property into concrete
@@ -3441,6 +3443,7 @@ struct ActionPropertyCheck {
 fn expand_action_property(
     name: &Arc<str>,
     formula: &Expr,
+    origin: Origin,
     vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
@@ -3450,15 +3453,15 @@ fn expand_action_property(
         Expr::Forall(var, domain, body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
                 let concrete = crate::ast::with_value(var, element, body);
-                expand_action_property(name, &concrete, vars, domains, defs, out)?;
+                expand_action_property(name, &concrete, Origin::Copied, vars, domains, defs, out)?;
             }
             Ok(())
         }
         Expr::BoxAction(action, subscript) => {
             out.push(ActionPropertyCheck {
                 name: name.clone(),
-                action: (**action).clone(),
-                subscript: (**subscript).clone(),
+                action: crate::eval::kept_for_run((**action).clone(), origin),
+                subscript: crate::eval::kept_for_run((**subscript).clone(), origin),
             });
             Ok(())
         }
