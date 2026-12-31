@@ -10,7 +10,7 @@ use crate::ast::{
     DefinitionMap, Expr, InstanceDecl, Selection, SlashUses, Spec, UnparsedDefinition, infix_key,
     infix_symbol, instance_key, name_shown,
 };
-use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances};
+use crate::eval::{Definitions, ParameterizedInstance, ParameterizedInstances, Use};
 use crate::parser;
 use crate::standard_operators::STANDARD_INFIX_OPERATORS;
 use crate::substitution::{
@@ -1856,6 +1856,27 @@ impl ModuleRegistry {
     /// as written (see [`ModuleRegistry::record_written`]).
     pub fn written(&self, name: &str) -> Option<&WrittenDefinitions> {
         self.written.get(name)
+    }
+
+    /// Whether the cfg puts the definition `name` in place of another.
+    fn is_replacement(&self, name: &Arc<str>) -> bool {
+        let mut replacements = self.overrides.values().flatten();
+        replacements.any(|replacement| replacement.target == *name)
+    }
+
+    /// The definitions of `module`, which is loaded as `name`, with those of
+    /// [`ModuleRegistry::written`] that its named instance `alias` shows.
+    fn definitions_shown(&self, name: &str, module: &Spec, alias: &str) -> DefinitionMap {
+        let written = self.written(name).map(
+            |written| match crate::ast::shows_written_definitions(alias) {
+                true => &written.let_instance,
+                false => &written.named_instance,
+            },
+        );
+        let own = module.definitions.iter();
+        own.chain(written.into_iter().flatten())
+            .map(|(name, definition)| (name.clone(), definition.clone()))
+            .collect()
     }
 }
 
@@ -6009,11 +6030,11 @@ fn substitute_definitions(
         .collect()
 }
 
-type InstanceVars = BTreeMap<Arc<str>, Vec<Arc<str>>>;
+type AbstractStates = BTreeMap<Arc<str>, crate::refinement::AbstractState>;
 pub type InstanceResolution = (
     BTreeMap<Arc<str>, Definitions>,
     ParameterizedInstances,
-    InstanceVars,
+    AbstractStates,
 );
 
 /// The substitutions of `paths` for the instances of the module around it that
@@ -6383,6 +6404,101 @@ pub fn declared_instances(
         .collect()
 }
 
+/// Whether `alias` is an instance that the root module names, which `--check-refinement` can take:
+/// not one in another instance nor that of a `LET`.
+fn can_be_refined(alias: &str) -> bool {
+    !alias.contains('!') && !crate::ast::is_let_instance_alias(alias)
+}
+
+/// A module as the instance `alias` has it.
+struct Instanced<'a> {
+    alias: &'a Arc<str>,
+    module_name: &'a Arc<str>,
+    module: &'a Spec,
+    registry: &'a ModuleRegistry,
+}
+
+impl Instanced<'_> {
+    /// What `starts` use that the module does not define: the names it declares, and the names and
+    /// the operators of instances that it sees around it. A definition is followed, one of the
+    /// module in `definitions`, one of its named instances with what the instance gives its names.
+    /// Every other name, such as one of a standard module, reads nothing.
+    fn uses(&self, starts: Vec<Use>, definitions: &DefinitionMap) -> BTreeSet<Use> {
+        let mut pending = starts;
+        let mut seen = BTreeSet::new();
+        let mut open = BTreeSet::new();
+        while let Some(used) = pending.pop() {
+            if !seen.insert(used.clone()) {
+                continue;
+            }
+            let Some(path) = &used.instance else {
+                if let Some((params, body)) = definitions.get(&used.name) {
+                    pending.extend(crate::eval::free_uses(body, params));
+                } else if self.module.vars.contains(&used.name)
+                    || self.module.constants.contains(&used.name)
+                    || self.registry.is_replacement(&used.name)
+                {
+                    open.insert(used);
+                }
+                continue;
+            };
+            if let Some((inst, head)) = self.instance(path) {
+                let through = self.uses_through(inst, head, path, &used.name);
+                let is_bound = |by: &Use| by.instance.is_none() && used.bound.contains(&by.name);
+                pending.extend(through.into_iter().filter(|by| !is_bound(by)));
+            } else if self.module.nested.is_some() {
+                open.insert(used);
+            }
+        }
+        open
+    }
+
+    /// What the operator `name` that the module reaches by `path`, which starts from its instance
+    /// `inst` under `head`, uses in the module: for each name that the instanced module declares
+    /// and the operator uses, what the `WITH` gives it, or the same name.
+    fn uses_through(
+        &self,
+        inst: &InstanceDecl,
+        head: &Arc<str>,
+        path: &Arc<str>,
+        name: &Arc<str>,
+    ) -> BTreeSet<Use> {
+        let registry = self.registry;
+        let Some(module) = registry.get(&inst.module_name) else {
+            return BTreeSet::new();
+        };
+        let alias = registry.nested_use(self.module_name, self.alias, head);
+        let instanced = Instanced {
+            alias: &alias,
+            module_name: &inst.module_name,
+            module,
+            registry,
+        };
+        let definitions = registry.definitions_shown(&inst.module_name, module, &alias);
+        let start = Use {
+            instance: path[head.len()..].strip_prefix('!').map(Arc::from),
+            ..Use::of_name(name, false)
+        };
+        let used = instanced.uses(vec![start], &definitions);
+        used.iter()
+            .map(|used| substitute_expr(&used.expr(), &inst.substitutions))
+            .flat_map(|given| crate::eval::free_uses(&given, &inst.params))
+            .collect()
+    }
+
+    /// The named instance of the module that `path` starts from, with its alias, which can be a
+    /// path itself when an unnamed instance brings it in.
+    fn instance(&self, path: &str) -> Option<(&InstanceDecl, &Arc<str>)> {
+        let own = self.module.instances.iter();
+        own.filter_map(|inst| Some((inst, inst.alias.as_ref()?)))
+            .filter(|(_, alias)| {
+                let rest = path.strip_prefix(&***alias);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('!'))
+            })
+            .max_by_key(|(_, alias)| alias.len())
+    }
+}
+
 pub fn resolve_instances(
     spec: &Spec,
     registry: &ModuleRegistry,
@@ -6411,7 +6527,7 @@ pub fn resolve_instance_list(
 ) -> std::result::Result<InstanceResolution, ModuleError> {
     let mut resolved = BTreeMap::new();
     let mut parameterized = BTreeMap::new();
-    let mut instance_vars = BTreeMap::new();
+    let mut abstract_states = BTreeMap::new();
     let no_interface = InstanceInterface::default();
 
     for inst in instances {
@@ -6472,20 +6588,10 @@ pub fn resolve_instance_list(
                 }
                 None => (Vec::new(), Vec::new()),
             };
-            let written = match (registry.written(&inst.module_name), &inst.alias) {
-                (Some(written), Some(_)) if crate::ast::shows_written_definitions(&alias) => {
-                    Some(&written.let_instance)
-                }
-                (Some(written), Some(_)) => Some(&written.named_instance),
-                _ => None,
+            let definitions = match inst.alias {
+                Some(_) => registry.definitions_shown(&inst.module_name, module, &alias),
+                None => module.definitions.clone(),
             };
-            let mut definitions = module.definitions.clone();
-            definitions.extend(
-                written
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, definition)| (name.clone(), definition.clone())),
-            );
             if inst.params.is_empty() {
                 let mut substitutions =
                     declared_substitutions(&inst.substitutions, &declared_names(module));
@@ -6516,8 +6622,19 @@ pub fn resolve_instance_list(
                     () if !registry.has_random_choice() => None,
                     () => Some(Expr::Lit(crate::ast::Value::Str(alias.clone()))),
                 };
-                let observed =
-                    crate::refinement::observed_variables(module, &scoped, &inst.substitutions);
+                if can_be_refined(&alias) {
+                    let instanced = Instanced {
+                        alias: &alias,
+                        module_name: &inst.module_name,
+                        module,
+                        registry,
+                    };
+                    let predicates = crate::refinement::abstract_predicates(&scoped);
+                    let starts = predicates.iter().map(|name| Use::of_name(name, false));
+                    let used = instanced.uses(starts.collect(), &definitions);
+                    let state = crate::refinement::abstract_state(module, used);
+                    abstract_states.insert(alias.clone(), state);
+                }
                 substitutions
                     .extend(own_choices.map(|place| (crate::ast::INSTANCE_NAME.into(), place)));
                 let mut substituted = apply_instance_substitutions(
@@ -6533,8 +6650,7 @@ pub fn resolve_instance_list(
                     |name| name,
                 );
                 substituted.extend(standard);
-                resolved.insert(alias.clone(), substituted);
-                instance_vars.insert(alias, observed);
+                resolved.insert(alias, substituted);
             } else {
                 let mut module_defs: Definitions = scope_definitions(
                     &alias,
@@ -6592,7 +6708,7 @@ pub fn resolve_instance_list(
         }
     }
 
-    Ok((resolved, parameterized, instance_vars))
+    Ok((resolved, parameterized, abstract_states))
 }
 
 #[cfg(test)]
@@ -6950,7 +7066,8 @@ mod tests {
             slash_uses: Default::default(),
         };
 
-        let (resolved, parameterized, instance_vars) = resolve_instances(&spec, &registry).unwrap();
+        let (resolved, parameterized, abstract_states) =
+            resolve_instances(&spec, &registry).unwrap();
 
         assert_eq!(resolved.len(), 1);
         let s_defs = resolved.get(&Arc::from("S") as &Arc<str>).unwrap();
@@ -6967,8 +7084,8 @@ mod tests {
         );
 
         assert_eq!(
-            instance_vars.get(&Arc::from("S") as &Arc<str>),
-            Some(&Vec::new())
+            abstract_states.get(&Arc::from("S") as &Arc<str>),
+            Some(&crate::refinement::AbstractState::default())
         );
 
         assert_eq!(parameterized.len(), 1);
