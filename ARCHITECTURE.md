@@ -171,7 +171,7 @@ Release builds use `lto = "fat"`, `codegen-units = 1`, `strip = true`, `panic = 
 4. `--list-invariants` and `--validate` report on the prepared spec and exit.
 5. `--scenario` replays a scenario; `--replay` and `--interactive` open the TUI.
 6. `--sweep NAME=V1;V2;...` runs one check per value and prints a comparison table.
-7. Otherwise one `check` runs, printed as text or, with `--json`, as `check_result_to_json`.
+7. Otherwise one `check` runs, printed as text or, with `--json`, as `check_result_to_json`. A failure before that is a `Failure` that `run` returns, and `main` alone reports it, with `--json` as `error_to_json` too.
 
 Environment variable `TLA_ENGINE=inference` selects the legacy candidate-inference successor engine instead of the walker.
 
@@ -349,7 +349,7 @@ A cfg `SYMMETRY Name` is the value of `Name`, as TLC evaluates it (`checker::sym
 
 ### Refinement
 
-`refinement::RefinementSpec` resolves `Alias == INSTANCE M WITH ...` and, during the BFS, requires every initial state to satisfy `Alias!Init` and every transition to satisfy `Alias!Next` or leave the abstract variables unchanged.
+`refinement::RefinementSpec` resolves `Alias == INSTANCE M WITH ...` and, during the BFS, requires every initial state to satisfy `Alias!Init` and every transition to satisfy `Alias!Next` or leave the abstract state unchanged (`refinement::AbstractState`): all variables that `M` declares, the constants it declares that `Init` or `Next` uses, and, for a nested `M`, the variables around it that these use. A definition around a nested `M` is not part of the state itself: the variables that it reads are. A constant counts only in a step that changes what its expression in the instance reads. `modules::Instanced::uses` finds what is used when the instances are resolved, before the substitutions replace the names, through the definitions and the named instances of `M`. What `M` sees around it, `RefinementSpec::resolve` follows with `eval::state_reads` in the definitions and instances of the run.
 
 ## Liveness
 
@@ -443,7 +443,7 @@ The WASM build has no filesystem: module loading from disk, DOT/trace file outpu
 ## Output and Export
 
 - Human output: `format_trace_with_actions` prints each state with the action that produced it; `--verbose` adds detail.
-- JSON: `check_result_to_json` (`--json`).
+- JSON: `check_result_to_json`, and `error_to_json` for a failure before the check (`--json`).
 - `CheckResult::reported_trace` is the trace a run reports, also under `--json` and `--continue`; `--trace-json` writes it, with the prefix and the cycle apart for a liveness violation; `--save-counterexample` writes it with spec path, invariant and actions for `--replay`; `trace_io` converts values for both.
 - `--export-dot` writes the state graph through `export::export_dot` in the selected `--dot-mode`.
 

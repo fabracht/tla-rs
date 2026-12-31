@@ -299,6 +299,51 @@ pub(crate) fn is_changing(expr: &Expr) -> bool {
         )
 }
 
+/// What an expression reads that can change in a step.
+pub(crate) struct StateReads {
+    pub(crate) variables: Vec<Arc<str>>,
+    /// Whether it reads what [`reads_search_data`] looks for.
+    pub(crate) search_data: bool,
+    /// Whether a prime is written in it other than under an `ENABLED`, so that it may have no
+    /// value in one state.
+    pub(crate) next_state: bool,
+}
+
+/// What `expr`, through what it uses as well, reads of the state whose variables are `vars` and
+/// of the search, or `None` if a step changes neither. A constant that the cfg replaces has one
+/// value on both sides of a step, also when its definition reads the search.
+pub(crate) fn state_reads(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> Option<StateReads> {
+    let is_replaced = |part: &Expr| matches!(part, Expr::ReplacedConstant(..));
+    let is_primed = |part: &Expr| {
+        matches!(
+            part,
+            Expr::Prime(_)
+                | Expr::Unchanged(_)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::ActionCompose(..)
+        )
+    };
+    let has_own_step = |part: &Expr| {
+        is_replaced(part) || matches!(part, Expr::EnabledOp(_) | Expr::InstanceEnabled(..))
+    };
+    let used = uses_outside(expr, defs, &[], &|_| false, &is_replaced).1;
+    let reads = StateReads {
+        variables: vars
+            .iter()
+            .filter(|var| used.iter().any(|name| name.names(var)))
+            .cloned()
+            .collect(),
+        search_data: finds_outside(expr, defs, &[], &reads_search_itself, &is_replaced),
+        next_state: finds_outside(expr, defs, &[], &is_primed, &has_own_step),
+    };
+    (reads.search_data || !reads.variables.is_empty()).then_some(reads)
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,
@@ -312,6 +357,14 @@ pub(crate) fn calls_instance(
 
 /// The names that `expr` uses and that neither it nor one of `params` binds, instances among them.
 pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>> {
+    free_uses(expr, params)
+        .into_iter()
+        .map(|used| used.instance.unwrap_or(used.name))
+        .collect()
+}
+
+/// [`free_names`] with the operators that `expr` uses of instances.
+pub(crate) fn free_uses(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Use> {
     let mut search = Search {
         is_sought: &|_| false,
         is_left_out: &|_| false,
@@ -319,11 +372,7 @@ pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>>
         in_constant: false,
     };
     search.finds(expr, &mut params.to_vec());
-    search
-        .pending
-        .into_iter()
-        .map(|used| used.instance.unwrap_or(used.name))
-        .collect()
+    search.pending.into_iter().collect()
 }
 
 fn reads_search_itself(expr: &Expr) -> bool {
@@ -359,17 +408,28 @@ fn finds_outside(
     is_sought: &dyn Fn(&Expr) -> bool,
     is_left_out: &dyn Fn(&Expr) -> bool,
 ) -> bool {
+    uses_outside(expr, defs, replacements, is_sought, is_left_out).0
+}
+
+/// [`finds_outside`] with the names used by what it looked into, which is all if it found nothing.
+fn uses_outside(
+    expr: &Expr,
+    defs: &Definitions,
+    replacements: &[(Arc<str>, Arc<str>)],
+    is_sought: &dyn Fn(&Expr) -> bool,
+    is_left_out: &dyn Fn(&Expr) -> bool,
+) -> (bool, BTreeSet<Use>) {
     let mut search = Search {
         is_sought,
         is_left_out,
         pending: Vec::new(),
         in_constant: false,
     };
+    let mut seen: BTreeSet<Use> = BTreeSet::new();
     if search.finds(expr, &mut Vec::new()) {
-        return true;
+        return (true, seen);
     }
     let mut instances = GivenInstances::default();
-    let mut seen: BTreeSet<Use> = BTreeSet::new();
     while let Some(used) = search.pending.pop() {
         if !seen.insert(used.clone()) {
             continue;
@@ -385,7 +445,7 @@ fn finds_outside(
             let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
             search.in_constant = used.in_constant;
             if search.finds(&body, &mut bound) {
-                return true;
+                return (true, seen);
             }
         } else if used.instance.is_none() {
             let replacement = replacements.iter().find(|(name, _)| *name == used.name);
@@ -393,7 +453,7 @@ fn finds_outside(
             search.pending.extend(target);
         }
     }
-    false
+    (false, seen)
 }
 
 /// The definitions of the instances of the run that have parameters, each given arguments
@@ -432,22 +492,38 @@ impl GivenInstances {
 /// A name an expression uses that nothing in the expression binds, or an operator of an
 /// instance, with the bound names that the instance reads when a `LET` declares it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
-    instance: Option<Arc<str>>,
-    name: Arc<str>,
-    bound: BTreeSet<Arc<str>>,
+pub(crate) struct Use {
+    pub(crate) instance: Option<Arc<str>>,
+    pub(crate) name: Arc<str>,
+    pub(crate) bound: BTreeSet<Arc<str>>,
     /// Whether an [`Expr::RandomConstant`] uses it, whose choices do not change in the run.
-    in_constant: bool,
+    pub(crate) in_constant: bool,
 }
 
 impl Use {
-    fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
+    pub(crate) fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
         Self {
             instance: None,
             name: name.clone(),
             bound: BTreeSet::new(),
             in_constant,
         }
+    }
+
+    /// The use as an expression, without the arguments of an operator.
+    pub(crate) fn expr(&self) -> Expr {
+        match &self.instance {
+            Some(path) => {
+                let instance = Box::new(Expr::Var(path.clone()));
+                Expr::QualifiedCall(instance, self.name.clone(), Vec::new())
+            }
+            None => Expr::Var(self.name.clone()),
+        }
+    }
+
+    /// Whether this is a use of the variable, constant or definition `name`.
+    fn names(&self, name: &Arc<str>) -> bool {
+        self.instance.is_none() && self.name == *name
     }
 }
 
