@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Value};
 use crate::eval::{
-    Definitions, calls_itself, depends_on_path, eval, evaluation_is_observable, expr_references,
-    for_each_part, held_value, know_expressions, let_instance_reads, members_with,
+    Definitions, Origin, calls_itself, depends_on_path, eval, evaluation_is_observable,
+    expr_references, for_each_part, held_value, know_expressions, let_instance_reads, members_with,
     references_state,
 };
 use crate::shared_values::{KnownValues, combined_hash};
@@ -210,7 +210,7 @@ impl<'a> Conditions<'a> {
 
     fn whole(&self, expr: &Expr, bound: &[Arc<str>]) -> Condition {
         let kept = Rc::new(expr.clone());
-        know_expressions([(kept.as_ref(), false)]);
+        know_expressions([(kept.as_ref(), Origin::Written)]);
         self.part(expr, Shape::Whole(kept), bound)
     }
 
