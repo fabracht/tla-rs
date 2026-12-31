@@ -304,13 +304,14 @@ pub(crate) struct StateReads {
     pub(crate) variables: Vec<Arc<str>>,
     /// Whether it reads what [`reads_search_data`] looks for.
     pub(crate) search_data: bool,
-    /// Whether it reads the state after the step, so that it has no value in one state.
+    /// Whether a prime is written in it other than under an `ENABLED`, so that it may have no
+    /// value in one state.
     pub(crate) next_state: bool,
 }
 
 /// What `expr`, through what it uses as well, reads of the state whose variables are `vars` and
-/// of the search, or `None` if it has one value in a run: constants that the cfg replaces and
-/// random choices have.
+/// of the search, or `None` if a step changes neither. A constant that the cfg replaces has one
+/// value on both sides of a step, also when its definition reads the search.
 pub(crate) fn state_reads(
     expr: &Expr,
     vars: &[Arc<str>],

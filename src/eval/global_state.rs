@@ -908,14 +908,15 @@ pub fn set_resolved_abstract_states(states: BTreeMap<Arc<str>, AbstractState>) {
     RESOLVED_ABSTRACT_STATES.with(|resolved| *resolved.borrow_mut() = states);
 }
 
-/// The definition names resolved for a non-parameterized `INSTANCE` alias, or
-/// `None` if the alias was not resolved. Lets refinement checking discover the
+/// The names of the definitions without parameters resolved for a non-parameterized
+/// `INSTANCE` alias, or `None` if the alias was not resolved. Lets refinement checking discover the
 /// abstract module's `Init`/`Next` operators without re-loading the module.
 pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
     RESOLVED_INSTANCES.with(|inst| {
-        inst.borrow()
-            .get(alias)
-            .map(|defs| defs.keys().cloned().collect())
+        inst.borrow().get(alias).map(|defs| {
+            let named = defs.iter().filter(|(_, (params, _))| params.is_empty());
+            named.map(|(name, _)| name.clone()).collect()
+        })
     })
 }
 

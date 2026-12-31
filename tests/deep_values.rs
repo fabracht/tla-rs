@@ -580,26 +580,147 @@ fn a_step_changes_a_constant_of_the_abstract_module() {
 /// declares after it, and one that does not change makes no step a violation (#905).
 #[test]
 fn a_step_changes_a_constant_of_a_nested_abstract_module() {
-    for (name, declared, with, step, expected) in [
-        ("later", "VARIABLE c", "", "c' = c + 1", PROPERTY_VIOLATED),
-        ("kept", "VARIABLE c", "", "c' = c", HOLDS),
+    for (name, with, next, expected) in [
+        (
+            "later",
+            "",
+            "c < 3 /\\ x' = x /\\ c' = c + 1",
+            PROPERTY_VIOLATED,
+        ),
+        ("kept", "", "x < 3 /\\ x' = x + 1 /\\ c' = c", HOLDS),
         (
             "same_value",
-            "VARIABLE c",
             " WITH c <- x \\div 5",
-            "c' = c + 1",
+            "x < 3 /\\ x' = x + 1 /\\ c' = c + 1",
             HOLDS,
         ),
     ] {
         let body = format!(
-            "---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99\n====\n{declared}\n\
-             I == INSTANCE Shape{with}\nInit == x = 1 /\\ c = 1\n\
-             Next == x < 3 /\\ x' = x + 1 /\\ {step}\nInv == TRUE"
+            "---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99\n====\nVARIABLE c\n\
+             I == INSTANCE Shape{with}\nInit == x = 1 /\\ c = 1\nNext == {next}\nInv == TRUE"
         );
-        let args = ["--check-refinement", "I"];
-        for engine in ENGINES {
-            let (code, text) = run(&format!("nested_constant_{name}"), engine, &body, &args);
-            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        check_refinement(&format!("nested_constant_{name}"), &body, expected);
+    }
+}
+
+/// Checks that `--check-refinement I` ends with `expected` on `body` with each engine.
+fn check_refinement(name: &str, body: &str, expected: i32) {
+    for engine in ENGINES {
+        let (code, text) = run(name, engine, body, &["--check-refinement", "I"]);
+        assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+    }
+}
+
+/// [`check_refinement`] for a step that keeps `x` and changes `z`, with the constants of the
+/// abstract `module` given by `with`.
+fn check_beside(name: &str, module: &str, before: &str, with: &str, expected: i32) {
+    let body = format!(
+        "VARIABLE z\n{before}\nI == INSTANCE Shape WITH {with}\nInit == x = 1 /\\ z = 0\n\
+         Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+         ---- MODULE Shape ----\nEXTENDS Naturals\n{module}"
+    );
+    check_refinement(name, &body, expected);
+}
+
+/// A step that changes nothing that the expression of a constant reads is a stuttering one,
+/// also when the expression has no value.
+#[test]
+fn a_constant_without_a_value_does_not_change_in_a_stuttering_step() {
+    for (name, given) in [
+        ("domain", "<<7, 7>>[x + 4]"),
+        ("choose", "CHOOSE n \\in 5..6 : n = x"),
+    ] {
+        let module = "CONSTANTS c, d\nInit == TRUE\nNext == c = 99 /\\ d = 1";
+        let with = format!("c <- x, d <- {given}");
+        check_beside(&format!("no_value_{name}"), module, "", &with, HOLDS);
+    }
+}
+
+/// A constant that the abstract `Init` and `Next` do not use is no part of the abstract state.
+#[test]
+fn a_constant_that_the_abstract_module_does_not_use_does_not_count() {
+    for (name, declared, next, with, expected) in [
+        ("value", "c, u", "c = 99", "c <- x, u <- z", HOLDS),
+        ("operator", "c, F(_)", "c = 99", "c <- x, F <- G", HOLDS),
+        (
+            "used",
+            "c, u",
+            "c = 99 /\\ Uses",
+            "c <- x, u <- z",
+            PROPERTY_VIOLATED,
+        ),
+    ] {
+        let uses = if name == "used" {
+            "Uses == u = 1\n"
+        } else {
+            ""
+        };
+        let module = format!("CONSTANTS {declared}\n{uses}Init == TRUE\nNext == {next}");
+        let name = format!("unused_{name}");
+        check_beside(&name, &module, "G(a) == a + z", with, expected);
+    }
+}
+
+/// A constant that changes decides a step whichever constant is declared first, also when
+/// another one has no value (#905).
+#[test]
+fn a_constant_that_changes_decides_a_step() {
+    for (name, declared, with, expected) in [
+        (
+            "first",
+            "c, d",
+            "c <- z, d <- <<7>>[z + 1]",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "last",
+            "d, c",
+            "c <- z, d <- <<7>>[z + 1]",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "alone",
+            "d, c",
+            "c <- x, d <- <<7>>[z + 1]",
+            EVALUATION_FAILS,
+        ),
+        ("operator", "F(_), c", "c <- z, F <- G", PROPERTY_VIOLATED),
+    ] {
+        let uses = if name == "operator" { "F(1)" } else { "d" };
+        let module = format!("CONSTANTS {declared}\nInit == TRUE\nNext == c = 99 /\\ {uses} = 1");
+        let name = format!("decides_{name}");
+        check_beside(&name, &module, "G(a) == a + z", with, expected);
+    }
+}
+
+/// An `ENABLED` has a value in one state, also when its action is the argument of an operator.
+#[test]
+fn a_constant_with_an_enabled_argument_has_a_value() {
+    let module = "CONSTANT c\nInit == TRUE\nNext == c = 99";
+    for (name, action, expected) in [
+        ("same", "x < 9 /\\ x' = z", HOLDS),
+        ("changes", "z = 0 /\\ x' = z", PROPERTY_VIOLATED),
+    ] {
+        let name = format!("enabled_argument_{name}");
+        let with = format!("c <- IF En({action}) THEN 1 ELSE 2");
+        check_beside(&name, module, "En(P) == ENABLED P", &with, expected);
+    }
+}
+
+/// A constant that the cfg replaces by the level is the same on both sides of a step, as in a
+/// subscript.
+#[test]
+fn a_constant_replaced_by_the_level_does_not_change_in_a_refinement() {
+    let body = "CONSTANT c\nD == TLCGet(\"level\")\nI == INSTANCE Shape\nInit == x = 1\n\
+                Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == [][I!Next]_c\n====\n\
+                ---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99";
+    for engine in ENGINES {
+        for (cfg, args) in [
+            ("CONSTANT c <- D", &["--check-refinement", "I"][..]),
+            ("CONSTANT c <- D\nPROPERTY P", &[]),
+        ] {
+            let (code, text) = run_with(cfg, "replaced_level", engine, body, args);
+            assert_eq!(code, Some(HOLDS), "{engine}: {text}");
         }
     }
 }
@@ -629,6 +750,11 @@ fn an_abstract_module_has_one_init_and_next_with_a_prefix() {
             "two_init",
             "T_Init == y = 1\nU_Init == y = 1\nT_Next == y' = y + 1",
             CONFIGURATION_REFUSED,
+        ),
+        (
+            "with_parameter",
+            "U_Init(a) == y = a\nT_Init == y = 1\nT_Next == y' = y + 1",
+            HOLDS,
         ),
         (
             "two_next",

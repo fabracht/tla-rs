@@ -6814,10 +6814,7 @@ mod tests {
 
         assert_eq!(
             abstract_states.get(&Arc::from("S") as &Arc<str>),
-            Some(&crate::refinement::AbstractState {
-                constants: vec![var("N")],
-                ..Default::default()
-            })
+            Some(&crate::refinement::AbstractState::default())
         );
 
         assert_eq!(parameterized.len(), 1);

@@ -39,8 +39,14 @@ fn is_next_name(name: &str) -> bool {
 
 /// Whether [`select_op`] can take `name` of `definitions` for the abstract `Init` or `Next`.
 fn may_select(definitions: &Definitions, name: &str) -> bool {
-    let is_exact = |canonical: &str| name == canonical || !definitions.contains_key(canonical);
-    is_init_name(name) && is_exact("Init") || is_next_name(name) && is_exact("Next")
+    let is_predicate = |name: &str| {
+        let definition = definitions.get(name);
+        definition.is_some_and(|(params, _)| params.is_empty())
+    };
+    let is_exact = |canonical: &str| name == canonical || !is_predicate(canonical);
+    let is_chosen =
+        is_init_name(name) && is_exact("Init") || is_next_name(name) && is_exact("Next");
+    is_chosen && is_predicate(name)
 }
 
 /// The names that an abstract module has a state in: what the instance gives them can change in a
@@ -53,32 +59,34 @@ pub struct AbstractState {
     pub operators: Vec<Arc<str>>,
 }
 
-/// The state of an abstract `module` with these `definitions`: the names it declares, and of those
-/// that a module around it declares the ones that its `Init` or `Next` uses. All of them if these
-/// use a name that is not known here.
+/// The state of an abstract `module` with these `definitions`: the variables it declares, and of
+/// its constants and of what a module around it declares, the names that its `Init` or `Next`
+/// uses. All of them if these use a name that is not known here.
 pub(crate) fn abstract_state(module: &Spec, definitions: &Definitions) -> AbstractState {
-    let is_known = |name: &Arc<str>| {
+    if module.constants.is_empty() && module.nested.is_none() {
+        return AbstractState {
+            variables: module.vars.clone(),
+            ..AbstractState::default()
+        };
+    }
+    let used = names_used(definitions, |name| may_select(definitions, name));
+    let all_known = used.iter().all(|name| {
         definitions.contains_key(name)
             || module.vars.contains(name)
             || module.constants.contains(name)
-    };
-    let around = module.nested.as_ref().and_then(|scope| {
-        let used = names_used(definitions, |name| may_select(definitions, name));
-        used.iter().all(is_known).then_some((&scope.captured, used))
     });
-    let is_observed = |name: &Arc<str>| {
-        let around = around.as_ref();
-        around.is_none_or(|(captured, used)| !captured.contains(name) || used.contains(name))
+    let is_used = |name: &Arc<str>| !all_known || used.contains(name);
+    let is_own = |name: &Arc<str>| {
+        let scope = module.nested.as_ref();
+        scope.is_none_or(|scope| !scope.captured.contains(name))
     };
-    let observed = |declared: &[Arc<str>]| -> Vec<Arc<str>> {
-        let names = declared.iter().filter(|name| is_observed(name));
-        names.cloned().collect()
-    };
-    let (operators, constants) = observed(&module.constants)
-        .into_iter()
+    let variables = module.vars.iter().filter(|var| is_own(var) || is_used(var));
+    let constants = module.constants.iter().filter(|name| is_used(name));
+    let (operators, constants) = constants
+        .cloned()
         .partition(|name| module.constant_operators.contains_key(name));
     AbstractState {
-        variables: observed(&module.vars),
+        variables: variables.cloned().collect(),
         constants,
         operators,
     }
@@ -132,15 +140,22 @@ fn select_op(
 /// abstract variable omitted from `WITH` takes TLA+'s implicit same-name
 /// substitution (abstract `v` ← concrete `v`), and a stutter must hold the whole
 /// abstract image fixed, so those implicit identity mappings must be compared too.
-/// It covers the constants for which the instance has an expression that can change as well.
-/// `without_value` are those of them that have no value to compare: an operator, or an
-/// expression with a prime.
+/// `constants` are those for which the instance has an expression that can change. One counts in
+/// a step that changes what its expression reads.
 pub struct RefinementSpec {
     alias: Arc<str>,
     init_name: Arc<str>,
     next_name: Arc<str>,
     mapping: Vec<Expr>,
-    without_value: Vec<(Arc<str>, StateReads)>,
+    constants: Vec<ChangingConstant>,
+}
+
+/// A constant of the abstract module that the instance gives an expression that can change.
+struct ChangingConstant {
+    name: Arc<str>,
+    /// `None` for one with parameters, which has no value to compare.
+    given: Option<Expr>,
+    reads: StateReads,
 }
 
 impl RefinementSpec {
@@ -183,32 +198,26 @@ impl RefinementSpec {
                 .find(|(target, _)| target == name);
             with.map_or_else(|| Expr::Var(name.clone()), |(_, expr)| expr.clone())
         };
-        let changing = |name: &Arc<str>| {
+        let changing = |name: &Arc<str>, has_value: bool| {
             let expr = given(name);
             let reads = state_reads(&expr, &spec.vars, defs)?;
-            Some((name.clone(), expr, reads))
+            Some(ChangingConstant {
+                name: name.clone(),
+                given: has_value.then_some(expr),
+                reads,
+            })
         };
-        let (primed, constants): (Vec<_>, Vec<_>) = state
-            .constants
-            .iter()
-            .filter_map(changing)
-            .partition(|(_, _, reads)| reads.next_state);
-        let operators = state.operators.iter().filter_map(changing);
+        let constants = state.constants.iter().map(|name| (name, true));
+        let operators = state.operators.iter().map(|name| (name, false));
 
         Ok(Self {
             alias: alias.clone(),
             init_name,
             next_name,
-            mapping: state
-                .variables
-                .iter()
-                .map(given)
-                .chain(constants.into_iter().map(|(_, expr, _)| expr))
-                .collect(),
-            without_value: primed
-                .into_iter()
+            mapping: state.variables.iter().map(given).collect(),
+            constants: constants
                 .chain(operators)
-                .map(|(name, _, reads)| (name, reads))
+                .filter_map(|(name, has_value)| changing(name, has_value))
                 .collect(),
         })
     }
@@ -302,18 +311,36 @@ impl RefinementSpec {
             let place = vars.iter().position(|name| name == var);
             place.is_some_and(|at| current.values.get(at) != successor.values.get(at))
         };
-        let unknown = self
-            .without_value
-            .iter()
-            .find(|(_, reads)| reads.search_data || reads.variables.iter().any(has_changed))
-            .map(|(name, _)| {
-                EvalError::domain_error(format!(
-                    "--check-refinement: cannot tell whether a step that is not one of `{}!{}` \
-                     changes the constant `{name}` of the abstract module, for which the instance \
-                     has an operator or a primed expression that reads the state",
-                    self.alias, self.next_name
-                ))
+        let may_change = |constant: &&ChangingConstant| {
+            let reads = &constant.reads;
+            reads.search_data || reads.variables.iter().any(has_changed)
+        };
+        let mut current_env = None;
+        for constant in self.constants.iter().filter(may_change) {
+            let compared = constant.given.as_ref().map(|given| {
+                let current_env =
+                    current_env.get_or_insert_with(|| self.state_env(base, vars, current));
+                let before = eval(given, current_env, defs)?;
+                let after = after_step_from(&env, || eval(given, &mut successor_env, defs))?;
+                crate::eval::values_equal(&before, &after)
             });
-        undecided.or(unknown).map_or(Ok(true), Err)
+            let error = match compared {
+                Some(Ok(true)) => continue,
+                Some(Ok(false)) => return Ok(false),
+                Some(Err(error)) if !constant.reads.next_state => error,
+                Some(Err(_)) | None => self.cannot_tell(&constant.name),
+            };
+            undecided = undecided.or(Some(error));
+        }
+        undecided.map_or(Ok(true), Err)
+    }
+
+    fn cannot_tell(&self, constant: &Arc<str>) -> EvalError {
+        EvalError::domain_error(format!(
+            "--check-refinement: cannot tell whether a step that is not one of `{}!{}` changes \
+             the constant `{constant}` of the abstract module, for which the instance has an \
+             operator or a primed expression that reads the state",
+            self.alias, self.next_name
+        ))
     }
 }
