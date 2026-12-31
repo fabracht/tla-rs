@@ -6128,6 +6128,11 @@ fn property_json(property: &PropertyStats) -> String {
     )
 }
 
+/// The JSON object for an `error` found before there is a [`CheckResult`].
+pub fn error_to_json(error: &str) -> String {
+    format!(r#"{{"status": "error", "error": {}}}"#, json_string(error))
+}
+
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     let stats_before_error = result
         .stats_before_error()
