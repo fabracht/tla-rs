@@ -444,7 +444,7 @@ The WASM build has no filesystem: module loading from disk, DOT/trace file outpu
 
 - Human output: `format_trace_with_actions` prints each state with the action that produced it; `--verbose` adds detail.
 - JSON: `check_result_to_json` (`--json`).
-- `--trace-json` writes the counterexample trace; `--save-counterexample` writes it with spec path, invariant and actions for `--replay`; `trace_io` converts values for both.
+- `CheckResult::reported_trace` is the trace a run reports, also under `--json` and `--continue`; `--trace-json` writes it, with the prefix and the cycle apart for a liveness violation; `--save-counterexample` writes it with spec path, invariant and actions for `--replay`; `trace_io` converts values for both.
 - `--export-dot` writes the state graph through `export::export_dot` in the selected `--dot-mode`.
 
 ## Testing
