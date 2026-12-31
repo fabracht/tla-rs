@@ -786,6 +786,11 @@ impl Parser {
                         .map(|name| crate::ast::selected_operator_key(name)),
                 )
                 .chain(
+                    self.replaced_modules
+                        .iter()
+                        .map(|module| crate::ast::replaced_module_key(module)),
+                )
+                .chain(
                     self.used_standard
                         .iter()
                         .map(|name| crate::ast::used_standard_key(name)),
