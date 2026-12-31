@@ -498,3 +498,72 @@ fn a_property_of_an_instance_uses_an_instance_its_module_imports() {
         assert_root(&name, &modules, &root, "PROPERTY Prop", expected);
     }
 }
+
+/// Fairness of an action of a named instance (#258): `Prop` needs it, so it is not ignored.
+#[test]
+fn fairness_of_an_action_of_an_instance_is_applied() {
+    let counter = (
+        "Counter",
+        "VARIABLES x, z\nStep(i) == x' = x + i\nOther(i) == z' = i\n\
+         Act(i) == x < 4 /\\ Step(i) /\\ Other(i)\nInit == x = 0 /\\ z = 0\n\
+         Next == \\E i \\in 1..2 : Act(i)",
+    );
+    for (name, fairness, expected) in [
+        ("call", "WF_vars(I!Act(2))", HOLDS),
+        ("quantified", "WF_vars(\\E j \\in {2} : I!Act(j))", HOLDS),
+        ("none", "TRUE", PROPERTY_VIOLATED),
+    ] {
+        let root = format!(
+            "VARIABLES p, q\nvars == <<p, q>>\nStep(i) == TRUE\nAct(i) == FALSE\n\
+             I == INSTANCE Counter WITH x <- p, z <- q\n\
+             Spec == I!Init /\\ [][I!Next]_vars /\\ {fairness}\n\
+             EnInv == (p < 4) = ENABLED I!Act(1)\nProp == <>(p >= 4)\n\
+             Prop2 == []<>(q = 2) \\/ <>[](p >= 4)"
+        );
+        let name = format!("fair_action_{name}");
+        let check = "INVARIANT EnInv\nPROPERTY Prop Prop2";
+        assert_root(&name, &[counter], &root, check, expected);
+    }
+}
+
+/// A fairness action can hold an `ENABLED` (#275): `B` is never enabled, so `x` may stay 1.
+#[test]
+fn a_fairness_action_can_hold_enabled() {
+    let root = "VARIABLE x\nA == x = 2 /\\ x' = 0\nStep1 == x = 0 /\\ x' = 1\n\
+                Step2 == x = 1 /\\ x' = 2\nInit == x = 0\n\
+                Spec == Init /\\ [][Step1 \\/ Step2]_x /\\ WF_x(Step1) /\\ WF_x(B)\n\
+                One == <>(x = 1)\nTwo == <>(x = 2)";
+    for (name, action, check, expected) in [
+        ("reached", "A", "PROPERTY One", HOLDS),
+        ("not_reached", "A", "PROPERTY Two", PROPERTY_VIOLATED),
+        ("fair", "Step2", "PROPERTY Two", HOLDS),
+    ] {
+        let root = root.replace(
+            "Init ==",
+            &format!("B == Step2 /\\ ENABLED {action}\nInit =="),
+        );
+        assert_root(&format!("fair_enabled_{name}"), &[], &root, check, expected);
+    }
+}
+
+/// The `SPECIFICATION` can be that of a named instance whose variables are mapped (#637).
+#[test]
+fn the_specification_of_an_instance_is_the_behavior() {
+    let module = (
+        "Flip",
+        "VARIABLES y, w\navars == <<y, w>>\nANext == y' = 1 - y /\\ UNCHANGED w\n\
+         Unfair == y = 0 /\\ w = 0 /\\ [][ANext]_avars\nASpec == Unfair /\\ WF_avars(ANext)",
+    );
+    for (name, specification, expected) in [
+        ("direct", "Spec == I!ASpec", HOLDS),
+        ("through", "Fair == I!ASpec\nSpec == Fair", HOLDS),
+        ("unfair", "Spec == I!Unfair", PROPERTY_VIOLATED),
+    ] {
+        let root = format!(
+            "VARIABLE x\nI == INSTANCE Flip WITH y <- x, w <- 0\n{specification}\n\
+             Live == []<>(x = 1)"
+        );
+        let name = format!("instance_specification_{name}");
+        assert_root(&name, &[module], &root, "PROPERTY Live", expected);
+    }
+}
