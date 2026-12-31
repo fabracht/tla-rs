@@ -7,6 +7,7 @@ const HOLDS: i32 = 0;
 const INVARIANT_VIOLATED: i32 = 12;
 const PROPERTY_VIOLATED: i32 = 13;
 const EVALUATION_FAILS: i32 = 75;
+const CONFIGURATION_REFUSED: i32 = 151;
 
 const ENGINES: [&str; 2] = ["walker", "inference"];
 
@@ -23,12 +24,23 @@ fn run_with(
     body: &str,
     args: &[&str],
 ) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
-    std::fs::create_dir_all(&dir).unwrap();
     let root = format!(
         "---- MODULE Root ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nVARIABLE x\n\
          RECURSIVE Nest(_)\nNest(n) == IF n = 0 THEN 0 ELSE <<Nest(n - 1)>>\n{body}\n====\n"
     );
+    run_root(directive, name, engine, &root, args)
+}
+
+/// [`run_with`] for the whole text of the module.
+fn run_root(
+    directive: &str,
+    name: &str,
+    engine: &str,
+    root: &str,
+    args: &[&str],
+) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("tla_deep_values_{name}_{engine}"));
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Root.tla"), root).unwrap();
     let cfg = format!("INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n{directive}\n");
     std::fs::write(dir.join("Root.cfg"), cfg).unwrap();
@@ -416,6 +428,7 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
     for (name, module, with, expected) in [
         ("own", "Next == y' = 2", "1", HOLDS),
         ("given", "Next == y' = y + 1", "x \\div 3 + 1", HOLDS),
+        ("other_next", "Next == y' = 2\nT_Next == x' = x", "1", HOLDS),
         ("aside", "Even == x % 2 = 0\nNext == y' = 2", "1", HOLDS),
         ("standard", "Next == y' = Len(<<y, y>>)", "1", HOLDS),
         ("changes", "Next == y' = 5", "x", PROPERTY_VIOLATED),
@@ -512,6 +525,265 @@ fn a_nested_abstract_module_has_the_variables_it_uses() {
     }
 }
 
+/// A step that changes the value the instance gives a constant of the abstract module is no
+/// stuttering one (#905).
+#[test]
+fn a_step_changes_a_constant_of_the_abstract_module() {
+    let step = "Init == x = 1\nNext == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE";
+    let one = "CONSTANT c\nInit == TRUE\nNext == c = 99";
+    let operator = "CONSTANT F(_)\nInit == TRUE\nNext == F(1) = 99";
+    for (name, module, before, after, expected) in [
+        ("by_name", one, "c == x + 5", "", PROPERTY_VIOLATED),
+        ("given", one, "", " WITH c <- x + 5", PROPERTY_VIOLATED),
+        (
+            "through",
+            one,
+            "D == x\nE == D + 5",
+            " WITH c <- E",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "level",
+            one,
+            "",
+            " WITH c <- TLCGet(\"level\")",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "enabled",
+            one,
+            "",
+            " WITH c <- IF ENABLED (x < 3 /\\ x' = x) THEN 1 ELSE 2",
+            PROPERTY_VIOLATED,
+        ),
+        ("same_value", one, "", " WITH c <- x \\div 5", HOLDS),
+        ("fixed", one, "c == 5", "", HOLDS),
+        ("random", one, "c == RandomElement(1..9)", "", HOLDS),
+        ("primed", one, "", " WITH c <- x'", EVALUATION_FAILS),
+        (
+            "operator",
+            operator,
+            "G(a) == a + x",
+            " WITH F <- G",
+            EVALUATION_FAILS,
+        ),
+        (
+            "fixed_operator",
+            operator,
+            "G(a) == a + 1",
+            " WITH F <- G",
+            HOLDS,
+        ),
+    ] {
+        let body = format!(
+            "{before}\nI == INSTANCE Shape{after}\n{step}\n====\n\
+             ---- MODULE Shape ----\nEXTENDS Naturals\n{module}"
+        );
+        let args = ["--check-refinement", "I"];
+        for engine in ENGINES {
+            let (code, text) = run(&format!("constant_{name}"), engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// A constant of an abstract module nested in the spec can stand for a variable that the spec
+/// declares after it, and one that does not change makes no step a violation (#905).
+#[test]
+fn a_step_changes_a_constant_of_a_nested_abstract_module() {
+    for (name, with, next, expected) in [
+        (
+            "later",
+            "",
+            "c < 3 /\\ x' = x /\\ c' = c + 1",
+            PROPERTY_VIOLATED,
+        ),
+        ("kept", "", "x < 3 /\\ x' = x + 1 /\\ c' = c", HOLDS),
+        (
+            "same_value",
+            " WITH c <- x \\div 5",
+            "x < 3 /\\ x' = x + 1 /\\ c' = c + 1",
+            HOLDS,
+        ),
+    ] {
+        let body = format!(
+            "---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99\n====\nVARIABLE c\n\
+             I == INSTANCE Shape{with}\nInit == x = 1 /\\ c = 1\nNext == {next}\nInv == TRUE"
+        );
+        check_refinement(&format!("nested_constant_{name}"), &body, expected);
+    }
+}
+
+/// Checks that `--check-refinement I` ends with `expected` on `body` with each engine.
+fn check_refinement(name: &str, body: &str, expected: i32) {
+    for engine in ENGINES {
+        let (code, text) = run(name, engine, body, &["--check-refinement", "I"]);
+        assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+    }
+}
+
+/// [`check_refinement`] for a step that keeps `x` and changes `z`, with the constants of the
+/// abstract `module` given by `with`.
+fn check_beside(name: &str, module: &str, before: &str, with: &str, expected: i32) {
+    let body = format!(
+        "VARIABLE z\n{before}\nI == INSTANCE Shape WITH {with}\nInit == x = 1 /\\ z = 0\n\
+         Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+         ---- MODULE Shape ----\nEXTENDS Naturals\n{module}"
+    );
+    check_refinement(name, &body, expected);
+}
+
+/// A step that changes nothing that the expression of a constant reads is a stuttering one,
+/// also when the expression has no value.
+#[test]
+fn a_constant_without_a_value_does_not_change_in_a_stuttering_step() {
+    for (name, given) in [
+        ("domain", "<<7, 7>>[x + 4]"),
+        ("choose", "CHOOSE n \\in 5..6 : n = x"),
+    ] {
+        let module = "CONSTANTS c, d\nInit == TRUE\nNext == c = 99 /\\ d = 1";
+        let with = format!("c <- x, d <- {given}");
+        check_beside(&format!("no_value_{name}"), module, "", &with, HOLDS);
+    }
+}
+
+/// A constant that the abstract `Init` and `Next` do not use is no part of the abstract state.
+#[test]
+fn a_constant_that_the_abstract_module_does_not_use_does_not_count() {
+    for (name, declared, next, with, expected) in [
+        ("value", "c, u", "c = 99", "c <- x, u <- z", HOLDS),
+        ("operator", "c, F(_)", "c = 99", "c <- x, F <- G", HOLDS),
+        (
+            "used",
+            "c, u",
+            "c = 99 /\\ Uses",
+            "c <- x, u <- z",
+            PROPERTY_VIOLATED,
+        ),
+    ] {
+        let uses = if name == "used" {
+            "Uses == u = 1\n"
+        } else {
+            ""
+        };
+        let module = format!("CONSTANTS {declared}\n{uses}Init == TRUE\nNext == {next}");
+        let name = format!("unused_{name}");
+        check_beside(&name, &module, "G(a) == a + z", with, expected);
+    }
+}
+
+/// A constant that changes decides a step whichever constant is declared first, also when
+/// another one has no value (#905).
+#[test]
+fn a_constant_that_changes_decides_a_step() {
+    for (name, declared, with, expected) in [
+        (
+            "first",
+            "c, d",
+            "c <- z, d <- <<7>>[z + 1]",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "last",
+            "d, c",
+            "c <- z, d <- <<7>>[z + 1]",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "alone",
+            "d, c",
+            "c <- x, d <- <<7>>[z + 1]",
+            EVALUATION_FAILS,
+        ),
+        ("operator", "F(_), c", "c <- z, F <- G", PROPERTY_VIOLATED),
+    ] {
+        let uses = if name == "operator" { "F(1)" } else { "d" };
+        let module = format!("CONSTANTS {declared}\nInit == TRUE\nNext == c = 99 /\\ {uses} = 1");
+        let name = format!("decides_{name}");
+        check_beside(&name, &module, "G(a) == a + z", with, expected);
+    }
+}
+
+/// An `ENABLED` has a value in one state, also when its action is the argument of an operator.
+#[test]
+fn a_constant_with_an_enabled_argument_has_a_value() {
+    let module = "CONSTANT c\nInit == TRUE\nNext == c = 99";
+    for (name, action, expected) in [
+        ("same", "x < 9 /\\ x' = z", HOLDS),
+        ("changes", "z = 0 /\\ x' = z", PROPERTY_VIOLATED),
+    ] {
+        let name = format!("enabled_argument_{name}");
+        let with = format!("c <- IF En({action}) THEN 1 ELSE 2");
+        check_beside(&name, module, "En(P) == ENABLED P", &with, expected);
+    }
+}
+
+/// A constant that the cfg replaces by the level is the same on both sides of a step, as in a
+/// subscript.
+#[test]
+fn a_constant_replaced_by_the_level_does_not_change_in_a_refinement() {
+    let body = "CONSTANT c\nD == TLCGet(\"level\")\nI == INSTANCE Shape\nInit == x = 1\n\
+                Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\nP == [][I!Next]_c\n====\n\
+                ---- MODULE Shape ----\nCONSTANT c\nInit == TRUE\nNext == c = 99";
+    for engine in ENGINES {
+        for (cfg, args) in [
+            ("CONSTANT c <- D", &["--check-refinement", "I"][..]),
+            ("CONSTANT c <- D\nPROPERTY P", &[]),
+        ] {
+            let (code, text) = run_with(cfg, "replaced_level", engine, body, args);
+            assert_eq!(code, Some(HOLDS), "{engine}: {text}");
+        }
+    }
+}
+
+/// The abstract `Init` and `Next` can have a prefix that ends in `_`, and two of either are
+/// refused (#906).
+#[test]
+fn an_abstract_module_has_one_init_and_next_with_a_prefix() {
+    for (name, module, expected) in [
+        ("one", "T_Init == y = 1\nT_Next == y' = y + 1", HOLDS),
+        (
+            "longer",
+            "Ab_1_Init == y = 1\nAb_1_Next == y' = y + 1",
+            HOLDS,
+        ),
+        (
+            "violated",
+            "T_Init == y = 1\nT_Next == y' = y + 2",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "exact",
+            "T_Init == y = 7\nInit == y = 1\nT_Next == y' = 7\nNext == y' = y + 1",
+            HOLDS,
+        ),
+        (
+            "two_init",
+            "T_Init == y = 1\nU_Init == y = 1\nT_Next == y' = y + 1",
+            CONFIGURATION_REFUSED,
+        ),
+        (
+            "with_parameter",
+            "U_Init(a) == y = a\nT_Init == y = 1\nT_Next == y' = y + 1",
+            HOLDS,
+        ),
+        (
+            "two_next",
+            "T_Init == y = 1\nT_Next == y' = y + 1\nTNext == y' = y + 1",
+            CONFIGURATION_REFUSED,
+        ),
+    ] {
+        let body = format!(
+            "I == INSTANCE Counter WITH y <- x\nInit == x = 1\n\
+             Next == x' = IF x < 3 THEN x + 1 ELSE x\nInv == TRUE\n====\n\
+             ---- MODULE Counter ----\nEXTENDS Naturals\nVARIABLE y\n{module}"
+        );
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run(&format!("prefix_{name}"), "walker", &body, &args);
+        assert_eq!(code, Some(expected), "{name}: {text}");
+    }
+}
+
 /// A step whose values cannot be compared is an error, with `[A]_v` as with `--check-refinement`,
 /// and a value that denotes the same at each level does not change.
 #[test]
@@ -590,5 +862,233 @@ fn a_primed_filter_reads_a_constant_definition_of_an_instance() {
         let (code, text) = run("filter", engine, body, &[]);
         assert_eq!(code, Some(HOLDS), "{engine}: {text}");
         assert!(text.contains("3 distinct states"), "{engine}: {text}");
+    }
+}
+
+/// The names that the abstract `Init` and `Next` use are found through the instances of the abstract
+/// module, and a name of the language or of a standard module is not one that could be a constant.
+#[test]
+fn the_constants_that_an_abstract_module_uses_are_found_through_its_instances() {
+    let leaf = "---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nNever == d = 99\n\
+                Ignores(a) == a = 98\nParts == /\\ d = 99\n         /\\ d = 98\n====\n\
+                ---- MODULE Between ----\nCONSTANT c\nL == INSTANCE Leaf WITH d <- c";
+    for (name, before, next, uses_c) in [
+        ("boolean", "", "c = 99 /\\ TRUE \\in BOOLEAN", true),
+        ("string", "", "c = 99 /\\ \"a\" \\in STRING", true),
+        (
+            "instance",
+            "J == INSTANCE Leaf WITH d <- c",
+            "J!Never",
+            true,
+        ),
+        (
+            "same_name",
+            "d == c + 1\nJ == INSTANCE Leaf",
+            "J!Never",
+            true,
+        ),
+        ("parameter", "J(d) == INSTANCE Leaf", "J(c)!Never", true),
+        (
+            "let",
+            "Of(p) == LET v == p + 1\n             J == INSTANCE Leaf WITH d <- v\n         IN J!Never",
+            "Of(c)",
+            true,
+        ),
+        ("path", "J == INSTANCE Between", "J!L!Never", true),
+        ("unnamed", "INSTANCE Between", "L!Never", true),
+        (
+            "local",
+            "LOCAL D == c\nLOCAL J == INSTANCE Leaf WITH d <- D",
+            "J!Never",
+            true,
+        ),
+        (
+            "in_with",
+            "K == INSTANCE Leaf WITH d <- c\nJ == INSTANCE Leaf WITH d <- IF K!Never THEN 1 ELSE c",
+            "J!Never",
+            true,
+        ),
+        ("part", "J == INSTANCE Leaf WITH d <- c", "J!Parts!1", true),
+        (
+            "not_used",
+            "J == INSTANCE Leaf WITH d <- c",
+            "J!Ignores(1)",
+            false,
+        ),
+    ] {
+        let module =
+            format!("CONSTANTS c, u\n{before}\nInit == TRUE\nNext == {next}\n====\n{leaf}");
+        let changed = if uses_c { PROPERTY_VIOLATED } else { HOLDS };
+        for (given, with, expected) in [
+            ("kept", "c <- x, u <- z", HOLDS),
+            ("changed", "c <- z, u <- x", changed),
+        ] {
+            let name = format!("through_{name}_{given}");
+            check_beside(&name, &module, "", with, expected);
+        }
+    }
+}
+
+/// So are the variables that a nested abstract module sees around it, also through an instance that
+/// the module around it declares.
+#[test]
+fn the_variables_that_a_nested_abstract_module_uses_are_found_through_instances() {
+    let around = "J == INSTANCE Leaf WITH d <- z";
+    for (name, before, own, next, expected) in [
+        ("boolean", "", "", "y = 99 /\\ TRUE \\in BOOLEAN", HOLDS),
+        (
+            "own",
+            "",
+            "J == INSTANCE Leaf WITH d <- y",
+            "J!Never",
+            HOLDS,
+        ),
+        (
+            "parameter",
+            "",
+            "J(p) == INSTANCE Leaf WITH d <- p",
+            "J(y)!Never",
+            HOLDS,
+        ),
+        ("around", around, "", "J!Never", PROPERTY_VIOLATED),
+        ("around_not_used", around, "", "J!Ignores(1)", HOLDS),
+    ] {
+        let body = format!(
+            "VARIABLE z\n{before}\n---- MODULE Inner ----\nVARIABLE y\n{own}\nInit == TRUE\n\
+             Next == {next}\n====\nI == INSTANCE Inner WITH y <- x\nInit == x = 1 /\\ z = 0\n\
+             Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+             ---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nNever == d = 99\nIgnores(a) == a = 98"
+        );
+        check_refinement(&format!("nested_through_{name}"), &body, expected);
+    }
+}
+
+/// A nested abstract module uses the variables that a definition reads which the cfg puts in place
+/// of one that it uses, and no others.
+#[test]
+fn a_nested_abstract_module_uses_what_a_replacement_reads() {
+    for (name, next, expected) in [
+        ("constant", "Early = 99", HOLDS),
+        ("operator", "Of(1) = 99", HOLDS),
+        ("read", "Beside = 99", PROPERTY_VIOLATED),
+    ] {
+        let body = format!(
+            "VARIABLE z\nEarly == 1\nBeside == 1\nOf(a) == a\n---- MODULE Inner ----\n\
+             Init == TRUE\nNext == {next}\n====\nI == INSTANCE Inner\nLate == x + 5\n\
+             LateBeside == z + 5\nLateOf(a) == a + x\nInit == x = 1 /\\ z = 0\n\
+             Next == x' = x /\\ z' = 1 - z\nInv == TRUE"
+        );
+        let cfg = "CONSTANTS Early <- Late Beside <- LateBeside Of <- LateOf";
+        let name = format!("replaced_later_{name}");
+        for engine in ENGINES {
+            let args = ["--check-refinement", "I"];
+            let (code, text) = run_with(cfg, &name, engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// A definition around a nested abstract module is no constant of it: the variables that the
+/// definition reads count, however the module around has it and whatever kind it is.
+#[test]
+fn a_nested_abstract_module_uses_what_a_definition_around_it_reads() {
+    let leaf = "---- MODULE Leaf ----\nEXTENDS Naturals\nCONSTANT d\nPlus(a) == a + d";
+    for (kind, definition, next) in [
+        ("boolean", "Op == {v} = 99", "Op"),
+        ("same_value", "Op == {v} \\div 9", "Op = 99"),
+        (
+            "parameter",
+            "By(a) == a + {v}\nOp(a) == By(a)",
+            "Op(1) = 99",
+        ),
+        ("infix", "a ++ b == a + b + {v}", "1 ++ 2 = 99"),
+        (
+            "recursive",
+            "RECURSIVE Op(_)\nOp(n) == IF n = 0 THEN {v} ELSE Op(n - 1)",
+            "Op(2) = 99",
+        ),
+        (
+            "takes_operator",
+            "Op(F(_), a) == F(a) + {v}\nSame(a) == a",
+            "Op(Same, 1) = 99",
+        ),
+        ("operator_argument", "Op(a) == a + {v}", "Ap(Op, 1) = 99"),
+        ("action", "Op == {v}' = {v} + 7", "Op"),
+        (
+            "instance",
+            "J == INSTANCE Leaf WITH d <- {v}",
+            "J!Plus(1) = 99",
+        ),
+        (
+            "local_instance",
+            "LOCAL K == INSTANCE Leaf WITH d <- {v}\nOp == K!Plus(1)",
+            "Op = 99",
+        ),
+    ] {
+        let over = |variable: &str| definition.replace("{v}", variable);
+        let inner = format!(
+            "---- MODULE Inner ----\nAp(F(_), a) == F(a)\nInit == TRUE\nNext == {next}\n====\n\
+             I == INSTANCE Inner"
+        );
+        let written = format!("VARIABLE z\n{}", over("z"));
+        let instanced = format!("VARIABLE y\n{}", over("y"));
+        let instance = "INSTANCE Outer WITH y <- z";
+        for (place, extends, around, module) in [
+            ("written", "", format!("{written}\n{inner}"), String::new()),
+            ("extended", ", Outer", inner.clone(), written.clone()),
+            (
+                "there",
+                ", Outer",
+                String::new(),
+                format!("{written}\n{inner}"),
+            ),
+            (
+                "unnamed",
+                "",
+                format!("VARIABLE z\n{instance}\n{inner}"),
+                instanced.clone(),
+            ),
+            (
+                "local",
+                "",
+                format!("VARIABLE z\nLOCAL {instance}\n{inner}"),
+                instanced,
+            ),
+        ] {
+            for (step, expected) in [
+                ("x' = x /\\ z' = 1 - z", PROPERTY_VIOLATED),
+                ("x' = 1 - x /\\ z' = z", HOLDS),
+            ] {
+                let name = format!("around_{place}_{kind}_{expected}");
+                let root = format!(
+                    "---- MODULE Root ----\nEXTENDS Naturals{extends}\nVARIABLE x\n{around}\n\
+                     Init == x = 1 /\\ z = 0\nNext == {step}\nInv == TRUE\n====\n\
+                     ---- MODULE Outer ----\nEXTENDS Naturals\n{module}\n====\n{leaf}\n====\n"
+                );
+                for engine in ENGINES {
+                    let args = ["--check-refinement", "I"];
+                    let (code, text) = run_root("", &name, engine, &root, &args);
+                    assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+                }
+            }
+        }
+    }
+}
+
+/// The message about a constant that is an infix operator names it as the module writes it.
+#[test]
+fn an_infix_constant_that_reads_the_state_cannot_be_compared() {
+    let body = "VARIABLE z\nG(a, b) == a + b + z\nI == INSTANCE Shape WITH ++ <- G\n\
+                Init == x = 1 /\\ z = 0\nNext == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+                ---- MODULE Shape ----\nEXTENDS Naturals\nCONSTANT _++_\nInit == TRUE\n\
+                Next == 1 ++ 2 = 99";
+    for engine in ENGINES {
+        let args = ["--check-refinement", "I"];
+        let (code, text) = run("infix_constant", engine, body, &args);
+        assert_eq!(code, Some(EVALUATION_FAILS), "{engine}: {text}");
+        assert!(
+            text.contains("changes the constant `++` of the abstract module"),
+            "{engine}: {text}"
+        );
     }
 }
