@@ -31,6 +31,7 @@ use tla_checker::export::DotMode;
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_root;
 use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario_for};
+use tla_checker::source::{read_module, read_text};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -987,7 +988,7 @@ fn main() -> ExitCode {
     };
     config.spec_path = Some(PathBuf::from(&spec_path));
 
-    let input = match fs::read_to_string(&spec_path) {
+    let input = match read_module(&spec_path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to read {}: {}", spec_path, e);
@@ -1079,7 +1080,7 @@ fn main() -> ExitCode {
     let given_constants: Vec<_> = constants.iter().cloned().chain(swept_first).collect();
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
-        let cfg_input = match fs::read_to_string(cfg_file) {
+        let cfg_input = match read_text(cfg_file) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("failed to read config {}: {}", cfg_file.display(), e);

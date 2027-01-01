@@ -1,6 +1,38 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::span::Span;
+
+/// The text of the file at `path`. A byte that is not part of a UTF-8 character is
+/// read as the Latin-1 character with its number, so a file saved in Latin-1 can be
+/// checked and two different bytes in strings stay different.
+pub fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
+    std::fs::read(path).map(decode)
+}
+
+/// [`read_text`] of a module, without a byte order mark at its start.
+pub fn read_module(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let text = read_text(path)?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
+}
+
+fn decode(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| {
+        error
+            .as_bytes()
+            .utf8_chunks()
+            .flat_map(|chunk| {
+                chunk
+                    .valid()
+                    .chars()
+                    .chain(chunk.invalid().iter().map(|&byte| char::from(byte)))
+            })
+            .collect()
+    })
+}
 
 #[derive(Clone)]
 pub struct Source {

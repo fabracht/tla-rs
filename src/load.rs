@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +9,7 @@ use crate::config::{
     override_operators_without_cfg, parse_cfg,
 };
 use crate::parser::parse_root;
+use crate::source::{read_module, read_text};
 use crate::span::{Span, Spanned};
 
 pub struct Prepared {
@@ -55,7 +55,7 @@ pub fn prepare_from_path_with_engine(
     constants: &[(Arc<str>, Value)],
     liveness_engine: LivenessEngine,
 ) -> Result<Prepared, PrepareError> {
-    let contents = fs::read_to_string(spec_path)
+    let contents = read_module(spec_path)
         .map_err(|e| PrepareError::Io(format!("failed to read {}: {}", spec_path.display(), e)))?;
     let source = Source::new(spec_path.display().to_string(), contents.clone());
 
@@ -91,7 +91,7 @@ pub fn prepare_from_path_with_engine(
     };
 
     if let Some(cfg) = cfg_path {
-        let cfg_contents = fs::read_to_string(&cfg).map_err(|e| {
+        let cfg_contents = read_text(&cfg).map_err(|e| {
             PrepareError::Config(format!("failed to read cfg {}: {}", cfg.display(), e))
         })?;
         let cfg_parsed = parse_cfg(&cfg_contents)

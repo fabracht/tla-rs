@@ -146,7 +146,7 @@ struct TrailingFile {
 
 impl TrailingFile {
     fn read(root_path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(root_path).ok()?;
+        let content = crate::source::read_module(root_path).ok()?;
         let modules = crate::lexer::trailing_modules(&content);
         Some(Self { content, modules })
     }
@@ -548,7 +548,7 @@ impl ModuleRegistry {
         }
         let root = root_file(path);
         if root == path {
-            return std::fs::read_to_string(path);
+            return crate::source::read_module(path);
         }
         path.file_stem()
             .and_then(|stem| stem.to_str())
@@ -1503,7 +1503,7 @@ impl ModuleRegistry {
         let root = root_file(base_path);
         let name = match name.split_once('!') {
             Some((outermost, _)) => {
-                let is_root = std::fs::read_to_string(root)
+                let is_root = crate::source::read_module(root)
                     .ok()
                     .and_then(|content| parser::module_name(&content))
                     .is_some_and(|written| *written == *outermost);
