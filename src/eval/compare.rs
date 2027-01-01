@@ -36,8 +36,8 @@ use super::error::{EvalError, Result};
 use super::helpers::is_membership_error;
 use super::infinite_sets::{as_sequence, functions_equal, sets_equal, undecided};
 use super::set_facts::{
-    FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_differ,
-    all_differ_once_asked, is_asked_about, was_asked,
+    FEW_MEMBERS, Unlike, all_comparable, all_comparable_once_asked, all_comparable_once_scanned,
+    all_differ, all_differ_once_asked, is_asked_about, was_asked,
 };
 use super::shape::Shape;
 use crate::ast::{IntDomain, TuplePattern, Unmatched, Value};
@@ -874,46 +874,9 @@ fn is_not_among(member: Option<&Value>, set: &BTreeSet<Value>) -> bool {
 /// that a set asked about once is not read whole.
 const ORDERED_MEMBERS: usize = 32;
 
-/// A set with more members that are short, asked about a short value, is asked for what they
-/// have in common, once it was asked about before, instead of comparing each of them with the
-/// value.
+/// A set with more members that are short is asked for what they have in common, once it was
+/// scanned a few times, instead of comparing each of them with the value.
 const SCANNED_MEMBERS: usize = 16;
-
-/// How many atoms and collections a short value is made of at most. What members have in common is found from the
-/// whole of each and compared with the whole of a value, where comparing two values mostly ends
-/// at the first atoms that differ.
-const SHORT_VALUE: usize = 16;
-
-/// Whether a `set` of at most [`ORDERED_MEMBERS`] is asked for what its members have in common.
-fn is_summarized_when_small(set: &BTreeSet<Value>, value: &Value) -> bool {
-    set.len() > SCANNED_MEMBERS && is_short(value) && set.iter().next_back().is_some_and(is_short)
-}
-
-/// Whether `value` is made of at most [`SHORT_VALUE`] atoms and collections, where a set of
-/// atoms counts as one.
-fn is_short(value: &Value) -> bool {
-    atoms_left(value, SHORT_VALUE).is_some()
-}
-
-/// What is left of `room` after the atoms and collections of `value`, if it has no more.
-fn atoms_left(value: &Value, room: usize) -> Option<usize> {
-    let left = room.checked_sub(1)?;
-    match value {
-        Value::Tuple(parts) => parts
-            .iter()
-            .try_fold(left, |left, part| atoms_left(part, left)),
-        Value::Record(fields) => fields
-            .values()
-            .try_fold(left, |left, part| atoms_left(part, left)),
-        Value::Fn(entries) => entries.iter().try_fold(left, |left, (key, part)| {
-            atoms_left(part, atoms_left(key, left)?)
-        }),
-        Value::Set(members) if atom_kind(members).is_none() => members
-            .iter()
-            .try_fold(left, |left, member| atoms_left(member, left)),
-        _ => Some(left),
-    }
-}
 
 /// The first member of `set` that `value`, which is not in it, cannot be compared
 /// with. The members are compared with `value` one by one only when there are few,
@@ -927,8 +890,10 @@ fn incomparable_member<'a>(value: &Value, set: &'a Arc<BTreeSet<Value>>) -> Opti
         Some(Some(false)) => None,
         Some(Some(true)) => set.first(),
         _ if set.len() <= FEW_MEMBERS => set.iter().find(incomparable),
-        _ if (set.len() > ORDERED_MEMBERS || is_summarized_when_small(set, value))
-            && all_comparable_once_asked(set, value) =>
+        _ if set.len() > ORDERED_MEMBERS && all_comparable_once_asked(set, value) => None,
+        _ if set.len() > SCANNED_MEMBERS
+            && set.len() <= ORDERED_MEMBERS
+            && all_comparable_once_scanned(set, value) =>
         {
             None
         }
@@ -1320,10 +1285,10 @@ mod tests {
         }
     }
 
-    /// A set of 17 to 32 members compares each of them with the first value asked about, and
-    /// none with the next ones.
+    /// A set of 17 to 32 members compares each of them with the first four values asked about,
+    /// and none with the next ones.
     #[test]
-    fn a_small_set_is_searched_for_the_first_value_only() {
+    fn a_small_set_is_searched_for_the_first_values_only() {
         let edge = |n: i64| {
             pair(
                 pair(text("a"), Value::Int(n)),
@@ -1333,8 +1298,8 @@ mod tests {
         let set = Value::set((1..=20).map(edge).collect());
         let compared =
             |n: i64| comparisons_of(|| assert!(!value_contains(&set, &edge(n)).unwrap()));
-        assert!(compared(100) >= 20);
-        assert_eq!((101..110).map(compared).sum::<usize>(), 0);
+        assert!((96..100).map(compared).all(|comparisons| comparisons >= 20));
+        assert_eq!((100..110).map(compared).sum::<usize>(), 0);
         assert!(value_contains(&set, &Value::Int(1)).is_err());
     }
 

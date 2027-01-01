@@ -557,6 +557,41 @@ fn met_before(shape: Rc<Shape>) -> Rc<Shape> {
     })
 }
 
+/// How many atoms and collections a short value is made of at most. What members have in common is found from the
+/// whole of each and compared with the whole of a value, where comparing two values mostly ends
+/// at the first atoms that differ.
+const SHORT_VALUE: usize = 16;
+
+/// Whether `value` is made of at most [`SHORT_VALUE`] atoms and collections, where a set of
+/// atoms counts as one.
+fn is_short(value: &Value) -> bool {
+    atoms_left(value, SHORT_VALUE).is_some()
+}
+
+/// What is left of `room` after the atoms and collections of `value`, if it has no more.
+fn atoms_left(value: &Value, room: usize) -> Option<usize> {
+    let left = room.checked_sub(1)?;
+    match value {
+        Value::Tuple(parts) => parts
+            .iter()
+            .try_fold(left, |left, part| atoms_left(part, left)),
+        Value::Record(fields) => fields
+            .values()
+            .try_fold(left, |left, part| atoms_left(part, left)),
+        Value::Fn(entries) => entries.iter().try_fold(left, |left, (key, part)| {
+            atoms_left(part, atoms_left(key, left)?)
+        }),
+        Value::Set(members) if atom_kind(members).is_none() => members
+            .iter()
+            .try_fold(left, |left, member| atoms_left(member, left)),
+        _ => Some(left),
+    }
+}
+
+/// How often a small set is scanned before its members are looked at for what they have in
+/// common, which costs about as much as a few scans.
+const SCANS: u8 = 4;
+
 /// What is known about the members of a set.
 #[derive(Clone, Default)]
 struct Facts {
@@ -570,6 +605,10 @@ struct Facts {
     whole: Option<Weak<Members>>,
     /// Whether the set was asked about.
     asked: bool,
+    /// How often a small set was scanned, at most [`SCANS`].
+    scans: u8,
+    /// Whether the members of a small set scanned so often are short enough for a summary.
+    is_short: bool,
 }
 
 struct Kept {
@@ -675,6 +714,36 @@ pub(crate) fn all_comparable_once_asked(set: &Arc<Members>, value: &Value) -> bo
     let whole = known(set).and_then(|facts| facts.larger_set(set));
     let whole_was_asked = whole.is_some_and(|whole| was_asked(&whole));
     (was_asked(set) || whole_was_asked) && all_comparable(set, value)
+}
+
+/// `all_comparable` for a set of a few members, `false` while comparing each of them with `value`
+/// costs less: the first times, and where the members or `value` are not short.
+pub(crate) fn all_comparable_once_scanned(set: &Arc<Members>, value: &Value) -> bool {
+    let scanned = KEPT.with_borrow_mut(|kept| {
+        let facts = &mut kept.sets.get_mut(&Arc::as_ptr(set))?.facts;
+        if facts.scans < SCANS {
+            facts.scans += 1;
+            facts.is_short = set.iter().next_back().is_some_and(is_short);
+            return Some(None);
+        }
+        Some(facts.is_short.then(|| facts.summary.clone()))
+    });
+    let Some(scanned) = scanned else {
+        let scans = 1;
+        let facts = Facts {
+            scans,
+            ..Facts::default()
+        };
+        keep(set, facts);
+        return false;
+    };
+    scanned.is_some_and(|known| {
+        let has_too_little_in_common = known.as_ref().is_some_and(|summary| summary.is_none());
+        !has_too_little_in_common
+            && is_short(value)
+            && (known.unwrap_or_else(|| summary(set)).as_ref().as_ref())
+                .is_some_and(|summary| summary.accepts(value))
+    })
 }
 
 /// Whether the members of `set` can be compared with each other, as far as the kinds
@@ -803,6 +872,8 @@ impl Facts {
                 .pattern
                 .filter(|pattern| added.iter().all(|member| is_tuple_of(member, pattern))),
             whole: None,
+            scans: self.scans,
+            is_short: self.is_short && added.iter().next_back().is_none_or(is_short),
         }
     }
 }
