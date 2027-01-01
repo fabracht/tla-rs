@@ -3898,6 +3898,27 @@ mod prime_search_tests {
         })
     }
 
+    /// `LET n == TLCGet(1) IN n'` in a run with an instance and the variables `vars`.
+    fn let_is_substituted(vars: &[Arc<str>]) -> bool {
+        use crate::eval::global_state::{set_resolved_instances, with_state_vars};
+        let instance = (Arc::from("I"), Definitions::new());
+        set_resolved_instances(std::collections::BTreeMap::from([instance]));
+        let name: Arc<str> = Arc::from("n");
+        let binding = Expr::TLCGet(Box::new(Expr::Lit(Value::Int(1))));
+        let body = Expr::Prime(name.clone());
+        let found = with_state_vars(vars, || {
+            let_reaches_primed(&name, &binding, &body, &Definitions::new())
+        });
+        set_resolved_instances(std::collections::BTreeMap::new());
+        found
+    }
+
+    #[test]
+    fn a_let_of_a_run_without_variables_is_bound_to_its_value() {
+        assert!(let_is_substituted(&[Arc::from("x")]));
+        assert!(!let_is_substituted(&[]));
+    }
+
     #[test]
     fn operators_in_operators_are_looked_at_once_each() {
         let defs = Definitions::new();

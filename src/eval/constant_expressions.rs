@@ -35,7 +35,7 @@
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
@@ -43,7 +43,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use super::Definitions;
-use super::ast_utils::{definition, expr_references, visit_subexpressions};
+use super::ast_utils::{definition, expr_references, names_of, visit_subexpressions};
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
 use super::expansions::{Expansions, Origin, forget_expansions};
@@ -72,6 +72,10 @@ const RECENT_MEMBERS: usize = 1 << 8;
 
 /// How many times such an expression is looked up before a quarter of them have to find a value.
 const TRIED_LOOKUPS: u32 = 1 << 10;
+
+/// How many parts the expressions and definitions that an expression of an `ASSUME` reaches can
+/// have for each time it was evaluated, for what it reads to be worked out.
+const PARTS_PER_EVALUATION: usize = 1 << 5;
 
 /// How many bytes of a string count as one member for that limit.
 const MEMBER_BYTES: usize = 16;
@@ -142,9 +146,12 @@ impl Constant {
 
 #[derive(Clone, Copy)]
 enum Entry {
-    /// An expression of an `ASSUME` or of what one uses, before its first evaluation. Most are
-    /// evaluated once, so what it reads is worked out at the second one.
-    Unseen,
+    /// An expression of an `ASSUME` or of what one uses, by how often it was evaluated. Most are
+    /// evaluated once, and working out what one reads takes time in proportion to what it
+    /// reaches, so that waits until it was evaluated often enough ([`PARTS_PER_EVALUATION`]).
+    Unseen {
+        evaluations: usize,
+    },
     Unvisited {
         is_made: bool,
     },
@@ -288,7 +295,8 @@ pub(crate) fn keep_while_assuming<'a>(
     assumes: &'a [Expr],
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
-    keep_from(Entry::Unseen, RECENT_VALUES_OF_ASSUMES, assumes, defs)
+    let unseen = Entry::Unseen { evaluations: 0 };
+    keep_from(unseen, RECENT_VALUES_OF_ASSUMES, assumes, defs)
 }
 
 fn keep_from<'a>(
@@ -415,10 +423,20 @@ impl Run {
     fn lookup(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
-            Some(Entry::Unseen) => {
-                let unvisited = Entry::Unvisited { is_made: true };
-                self.entries.insert(address(expr), unvisited);
-                return Lookup::Evaluate;
+            Some(&Entry::Unseen { evaluations }) => {
+                let evaluations = evaluations + 1;
+                let next = match evaluations.is_power_of_two()
+                    && evaluations > 1
+                    && reaches_at_most(evaluations * PARTS_PER_EVALUATION, expr, defs)
+                {
+                    true => Entry::Unvisited { is_made: true },
+                    false => Entry::Unseen { evaluations },
+                };
+                self.entries.insert(address(expr), next);
+                match next {
+                    Entry::Unseen { .. } => return Lookup::Evaluate,
+                    _ => return self.lookup(expr, env, defs),
+                }
             }
             Some(Entry::Constant(index)) => *index,
             Some(&Entry::Recent(index)) => return self.lookup_recent(expr, index, env, defs),
@@ -584,9 +602,16 @@ impl Run {
         let read = constant.reads.values(env);
         if constant.is_made {
             let replaced = std::mem::take(&mut constant.read);
+            let is_held = |value: &&Value| {
+                held_address(value).is_some_and(|address| self.held.contains_key(&address))
+            };
+            let (held, others): (Vec<&Value>, Vec<&Value>) =
+                read.iter().flatten().partition(is_held);
+            held.iter().for_each(|value| self.hold(value));
             self.release(replaced.iter().flatten());
-            if !self.hold_within_limit(read.iter().flatten()) {
+            if !self.hold_within_limit(others.into_iter()) {
                 replaced.iter().flatten().for_each(|value| self.hold(value));
+                self.release(held.into_iter());
                 self.constants[index].read = replaced;
                 return false;
             }
@@ -636,6 +661,8 @@ impl Run {
         if refused.any(|(known, room)| left <= *room && address == Some(weak_address(known))) {
             return None;
         }
+        #[cfg(test)]
+        tests::count_a_counting();
         let members = members_within(value, left);
         if members.is_none()
             && left > 0
@@ -1147,6 +1174,36 @@ fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
     (!varies).then(|| names.filter(|name| !params.contains(name)).collect())
 }
 
+/// Whether `expr` and the definitions it reaches have at most `limit` parts, each definition
+/// counted once.
+fn reaches_at_most(limit: usize, expr: &Expr, defs: &Definitions) -> bool {
+    let parts = Cell::new(0);
+    let reached: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
+    let pending: RefCell<Vec<Arc<str>>> = RefCell::new(Vec::new());
+    let is_too_large = |expr: &Expr| {
+        visit_subexpressions(expr, &|part| {
+            parts.set(parts.get() + 1);
+            for name in names_of(part) {
+                if defs.contains_key(name) && reached.borrow_mut().insert(name.clone()) {
+                    pending.borrow_mut().push(name.clone());
+                }
+            }
+            parts.get() > limit
+        })
+    };
+    if is_too_large(expr) {
+        return false;
+    }
+    loop {
+        let Some(name) = pending.borrow_mut().pop() else {
+            return true;
+        };
+        if definition(defs, &name).is_some_and(|found| is_too_large(&found.1)) {
+            return false;
+        }
+    }
+}
+
 /// What evaluating one node reads beyond its subexpressions.
 enum NodeRead<'a> {
     Nothing,
@@ -1327,6 +1384,15 @@ mod tests {
 
     fn powerset(body: Expr) -> Expr {
         Expr::Powerset(Box::new(body))
+    }
+
+    thread_local! {
+        static COUNTINGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts that the members of a collection are counted.
+    pub(super) fn count_a_counting() {
+        COUNTINGS.set(COUNTINGS.get() + 1);
     }
 
     fn numbered(count: &Cell<i64>) -> Result<Value> {
@@ -1753,6 +1819,51 @@ mod tests {
             assert_eq!((evaluate(), constants()), (Value::Int(1), 0));
             assert_eq!((evaluate(), constants()), (Value::Int(2), 1));
             assert_eq!([evaluate(), evaluate()], [Value::Int(3), Value::Int(3)]);
+        });
+    }
+
+    /// The members of `S` are counted once, however often `p` changes beside it.
+    #[test]
+    fn a_collection_read_with_a_name_that_changes_is_counted_once() {
+        let assumes = [Expr::SetMinus(Box::new(var("S")), Box::new(var("p")))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let mut env = Env::new();
+        env.insert(name("S"), Value::set((0..100).map(Value::Int).collect()));
+        let before = COUNTINGS.get();
+        with_state_vars(&[], || {
+            for point in 0..10 {
+                env.insert(name("p"), Value::Int(point));
+                for _ in 0..3 {
+                    let value = constant_value(&assumes[0], &mut env, &defs, |_| Ok(Value::Int(0)));
+                    assert_eq!(value.unwrap(), Value::Int(0));
+                }
+            }
+        });
+        assert_eq!(COUNTINGS.get() - before, 1);
+    }
+
+    /// Working out what an expression reads waits until the expression was evaluated in
+    /// proportion to what it reaches, so a chain of definitions takes no time quadratic in its
+    /// length.
+    #[test]
+    fn what_reaches_much_is_looked_into_after_more_evaluations() {
+        let called = name("Called");
+        let assumes = [powerset(Expr::Var(called.clone()))];
+        let large = Expr::SetEnum(vec![var("K"); 3 * PARTS_PER_EVALUATION]);
+        let defs = Definitions::from([(called, (vec![], Arc::new(large)))]);
+        let _run = keep_while_assuming(&assumes, &defs);
+        let constants_after = |evaluations: usize| {
+            for _ in 0..evaluations {
+                let value =
+                    constant_value(&assumes[0], &mut Env::new(), &defs, |_| Ok(Value::Int(0)));
+                assert_eq!(value.unwrap(), Value::Int(0));
+            }
+            RUN.with_borrow(|run| run.as_ref().unwrap().constants.len())
+        };
+        with_state_vars(&[], || {
+            assert_eq!(constants_after(3), 0);
+            assert_eq!(constants_after(1), 1);
         });
     }
 
