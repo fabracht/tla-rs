@@ -1723,9 +1723,8 @@ fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
                 .iter()
                 .filter_map(|instance| {
                     let alias = instance.alias.clone()?;
-                    let missing = !resolved.contains_key(&alias)
-                        && !parameterized.contains_key(&alias)
-                        && !crate::stdlib::is_stdlib_module(&instance.module_name);
+                    let missing =
+                        !resolved.contains_key(&alias) && !parameterized.contains_key(&alias);
                     missing.then(|| {
                         let error =
                             crate::modules::ModuleError::NotFound(instance.module_name.clone());

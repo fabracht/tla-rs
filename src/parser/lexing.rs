@@ -47,6 +47,21 @@ pub(super) struct NewValue {
     is_read_in_definition: bool,
 }
 
+fn writes_side_effect(tokens: &[Spanned<Token>]) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            token.value,
+            Token::TLCSet | Token::Print | Token::PrintT | Token::Assert
+        )
+    })
+}
+
+fn writes_random_choice(tokens: &[Spanned<Token>]) -> bool {
+    tokens
+        .iter()
+        .any(|token| token.value == Token::RandomElement)
+}
+
 /// Whether a call, a definition or the new value of another `EXCEPT` in `value` reads `name`.
 fn is_taken_in(name: &Arc<str>, value: &Expr) -> bool {
     let reads = |part: &Expr| {
@@ -161,6 +176,8 @@ pub struct Parser {
     pub(super) own_standard_names: BTreeSet<Arc<str>>,
     /// The names of standard operators that the text applies through an instance.
     pub(super) selected_operators: BTreeSet<Arc<str>>,
+    /// The standard modules that a file takes the place of.
+    pub(super) replaced_modules: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
@@ -291,6 +308,39 @@ impl Parser {
             super::standard_names::used_standard(&self.tokens, &self.nested_module_bounds);
     }
 
+    /// Leaves out the [`super::standard_text::NativeDefinitions`] of a module named like a standard
+    /// one, which sees the `imported` operators, and extends the part of the standard module that
+    /// has them instead. Returns the standard operators that they use.
+    pub(super) fn leave_native_definitions(
+        &mut self,
+        imported: &BTreeSet<Arc<str>>,
+    ) -> BTreeSet<&'static str> {
+        let Some(module) = self.module_name.clone() else {
+            return BTreeSet::new();
+        };
+        let native = super::standard_text::native_definitions(&module, self, imported);
+        if native.tokens.is_empty() {
+            return BTreeSet::new();
+        }
+        if !native.operators.is_empty() {
+            self.extends
+                .push(crate::stdlib::native_part(&module, &native.operators));
+        }
+        for range in native.tokens.into_iter().rev() {
+            self.tokens.drain(range);
+        }
+        self.written_names.native_symbols = native.own_symbols;
+        self.written_names.native_instances = native.instances;
+        self.has_side_effect = writes_side_effect(&self.tokens);
+        self.chooses_at_random = writes_random_choice(&self.tokens);
+        native.used
+    }
+
+    /// Whether `module` is a standard module that no file takes the place of.
+    pub(super) fn is_standard_module(&self, module: &str) -> bool {
+        crate::stdlib::is_stdlib_module(module) && !self.replaced_modules.contains(module)
+    }
+
     /// Whether a use of `name` is that of a standard operator.
     pub(super) fn is_standard_operator(&self, name: &str) -> bool {
         super::builtin_arity(name).is_some() && !self.own_standard_names.contains(name)
@@ -299,18 +349,12 @@ impl Parser {
     pub fn new(input: &str) -> Result<Self> {
         let mut lexer = Lexer::new(input);
         let mut tokens = lexer.tokenize_spanned()?;
-        let has_side_effect = tokens.iter().any(|token| {
-            matches!(
-                token.value,
-                Token::TLCSet | Token::Print | Token::PrintT | Token::Assert
-            )
-        });
-        let chooses_at_random = tokens
-            .iter()
-            .any(|token| token.value == Token::RandomElement);
+        let has_side_effect = writes_side_effect(&tokens);
+        let chooses_at_random = writes_random_choice(&tokens);
         let selected_operators = super::standard_names::name_qualified(&mut tokens);
         Ok(Self {
             selected_operators,
+            replaced_modules: BTreeSet::new(),
             own_standard_names: BTreeSet::new(),
             used_standard: Vec::new(),
             extended_names: BTreeMap::new(),
