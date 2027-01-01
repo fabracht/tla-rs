@@ -94,9 +94,10 @@ pub(crate) use self::ast_utils::{
     expr_references, for_each_part, format_expr_brief, hides_temporal_operator,
     highest_level_inside, holds_prime, instance_reads, is_above_constant_level,
     is_seen_to_read_variables, let_definition, let_instance_reads, mentions, mentions_enabled,
-    names_in, names_let_instance, names_of, parameterized_let_op, primes_parameter,
-    reaches_temporal, reads_variables, references_state, references_state_through,
-    refers_through_definitions, used_names, visit_names, visit_subexpressions,
+    names_in, names_let_instance, names_of, names_with_instance, parameterized_let_op,
+    primes_parameter, reaches_temporal, reads_variables, references_state,
+    references_state_through, refers_through_definitions, used_names, visit_names,
+    visit_subexpressions,
 };
 pub(crate) use self::compare::values_equal;
 pub(crate) use self::constant_expressions::{

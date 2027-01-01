@@ -2778,6 +2778,15 @@ pub(crate) fn names_of(expr: &Expr) -> &[Arc<str>] {
     }
 }
 
+/// [`names_of`], with the instance that an `I!Op` names.
+pub(crate) fn names_with_instance(expr: &Expr) -> impl Iterator<Item = &Arc<str>> {
+    let instance = match expr {
+        Expr::QualifiedCall(instance, ..) => names_of(instance),
+        _ => &[],
+    };
+    names_of(expr).iter().chain(instance)
+}
+
 /// Whether `visit` holds for some subexpression of `expr` as written, without
 /// following definitions; it is called on each one until it does.
 pub(crate) fn visit_subexpressions(expr: &Expr, visit: &dyn Fn(&Expr) -> bool) -> bool {

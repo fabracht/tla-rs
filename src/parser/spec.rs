@@ -275,11 +275,7 @@ impl Parser {
         let clashing = &self.enclosing.clashing;
         let used = std::cell::RefCell::new(BTreeSet::new());
         crate::eval::visit_subexpressions(&body, &|part| {
-            let instance = match part {
-                Expr::QualifiedCall(instance, ..) => crate::eval::names_of(instance),
-                _ => &[],
-            };
-            let names = crate::eval::names_of(part).iter().chain(instance);
+            let names = crate::eval::names_with_instance(part);
             let is_clashing = |name: &&Arc<str>| {
                 let first = name.split('!').next().unwrap_or(name);
                 clashing.contains(*name) || clashing.contains(first)
