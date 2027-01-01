@@ -940,7 +940,7 @@ pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definition
 }
 
 /// Whether a `LET` binding `name` to `binding` in `body` must be substituted
-/// rather than bound to the value of `binding`: the run has instances, `binding`
+/// rather than bound to the value of `binding`: the run has instances and variables, `binding`
 /// may read a state variable and `body` lets `name` reach what a step may prime
 /// ([`reaches_primed`]).
 pub(crate) fn let_reaches_primed(
@@ -955,8 +955,14 @@ pub(crate) fn let_reaches_primed(
             None => true,
         })
     };
+    let has_variables = || {
+        super::global_state::with_state_vars_in_scope(|vars| {
+            vars.is_none_or(|vars| !vars.is_empty())
+        })
+    };
     let search = || reaches_primed(body, std::slice::from_ref(name), defs);
     super::global_state::instances_loaded()
+        && has_variables()
         && match super::expansions::part_of(body, defs) {
             Some(part) => part.reaches_primed(name, search) && reads_state(),
             None => reads_state() && search(),

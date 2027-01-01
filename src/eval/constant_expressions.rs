@@ -64,6 +64,9 @@ const MADE_MEMBERS: usize = 1 << 20;
 /// one value is used, a power of two ([`Recent`]).
 const RECENT_VALUES: usize = 1 << 16;
 
+/// [`RECENT_VALUES`] while the `ASSUME`s are evaluated, each of which is evaluated once.
+const RECENT_VALUES_OF_ASSUMES: usize = 1 << 10;
+
 /// How many members such a value can have, with those of what it was found for.
 const RECENT_MEMBERS: usize = 1 << 8;
 
@@ -139,6 +142,9 @@ impl Constant {
 
 #[derive(Clone, Copy)]
 enum Entry {
+    /// An expression of an `ASSUME` or of what one uses, before its first evaluation. Most are
+    /// evaluated once, so what it reads is worked out at the second one.
+    Unseen,
     Unvisited {
         is_made: bool,
     },
@@ -192,6 +198,8 @@ struct Run {
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
     recent: Vec<Option<Recent>>,
+    /// How many recent values there can be, a power of two.
+    recent_values: usize,
     /// What the constants made for the run hold, by address, and its members together.
     held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
@@ -269,14 +277,33 @@ pub(crate) fn keep_constant_expressions<'a>(
     expressions: impl IntoIterator<Item = &'a Expr>,
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
+    let unvisited = Entry::Unvisited { is_made: false };
+    keep_from(unvisited, RECENT_VALUES, expressions, defs)
+}
+
+/// [`keep_constant_expressions`] while `assumes` are evaluated. What is kept has the limit of
+/// the expressions made for a run, since each `ASSUME` is evaluated once and its values are of no
+/// use after it.
+pub(crate) fn keep_while_assuming<'a>(
+    assumes: &'a [Expr],
+    defs: &'a Definitions,
+) -> ConstantExpressions<'a> {
+    keep_from(Entry::Unseen, RECENT_VALUES_OF_ASSUMES, assumes, defs)
+}
+
+fn keep_from<'a>(
+    first: Entry,
+    recent_values: usize,
+    expressions: impl IntoIterator<Item = &'a Expr>,
+    defs: &'a Definitions,
+) -> ConstantExpressions<'a> {
     let entries = RefCell::new(HashMap::default());
     let nodes = RefCell::new(HashMap::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
             nodes.borrow_mut().insert(address(e), Origin::Written);
             if keeps_its_value(e) {
-                let unvisited = Entry::Unvisited { is_made: false };
-                entries.borrow_mut().insert(address(e), unvisited);
+                entries.borrow_mut().insert(address(e), first);
             }
             false
         });
@@ -295,6 +322,7 @@ pub(crate) fn keep_constant_expressions<'a>(
         alike: HashMap::new(),
         kept: Vec::new(),
         recent: Vec::new(),
+        recent_values,
         held: HashMap::default(),
         made_members: 0,
         refused: VecDeque::new(),
@@ -387,6 +415,11 @@ impl Run {
     fn lookup(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
+            Some(Entry::Unseen) => {
+                let unvisited = Entry::Unvisited { is_made: true };
+                self.entries.insert(address(expr), unvisited);
+                return Lookup::Evaluate;
+            }
             Some(Entry::Constant(index)) => *index,
             Some(&Entry::Recent(index)) => return self.lookup_recent(expr, index, env, defs),
             Some(&Entry::Unvisited { is_made }) => match self.visit(expr, is_made, env, defs) {
@@ -442,7 +475,7 @@ impl Run {
             return Lookup::Evaluate;
         }
         constant.lookups += 1;
-        let place = constant.reads.place(index, env);
+        let place = constant.reads.place(index, env) & (self.recent_values - 1);
         if let Some(Some(recent)) = self.recent.get(place)
             && recent.index == index
             && constant.reads.are_unchanged(&recent.read, env)
@@ -471,7 +504,7 @@ impl Run {
             return;
         }
         if self.recent.is_empty() {
-            self.recent.resize_with(RECENT_VALUES, || None);
+            self.recent.resize_with(self.recent_values, || None);
         }
         self.recent[place] = Some(Recent {
             index,
@@ -964,7 +997,8 @@ impl Reads {
             })
     }
 
-    /// Where the value that the constant `index` has in `env` is among the recent ones.
+    /// The hash that tells where the value that the constant `index` has in `env` is among the
+    /// recent ones.
     fn place(&self, index: usize, env: &Env) -> usize {
         let mut hasher = AddressHasher::default();
         hasher.write_usize(index);
@@ -980,7 +1014,7 @@ impl Reads {
                 (None, _) => value.hash(&mut hasher),
             }
         }
-        hasher.finish() as usize & (RECENT_VALUES - 1)
+        hasher.finish() as usize
     }
 
     /// Whether each name read has the definition in `defs` that it had, or none as
@@ -1703,6 +1737,46 @@ mod tests {
                 });
                 assert!(failed.is_err(), "{failed:?}");
             }
+        });
+    }
+
+    #[test]
+    fn an_assume_works_out_what_an_expression_reads_at_its_second_evaluation() {
+        let assumes = [powerset(var("K"))];
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let _run = keep_while_assuming(&assumes, &defs);
+        let evaluate =
+            || constant_value(&assumes[0], &mut Env::new(), &defs, |_| numbered(&count)).unwrap();
+        let constants = || RUN.with_borrow(|run| run.as_ref().unwrap().constants.len());
+        with_state_vars(&[], || {
+            assert_eq!((evaluate(), constants()), (Value::Int(1), 0));
+            assert_eq!((evaluate(), constants()), (Value::Int(2), 1));
+            assert_eq!([evaluate(), evaluate()], [Value::Int(3), Value::Int(3)]);
+        });
+    }
+
+    #[test]
+    fn what_an_assume_keeps_has_a_limit() {
+        let assumes = [powerset(var("K"))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let large = Value::set((0..=MADE_MEMBERS as i64).map(Value::Int).collect());
+        with_state_vars(&[], || {
+            for _ in 0..5 {
+                let value =
+                    constant_value(&assumes[0], &mut Env::new(), &defs, |_| Ok(large.clone()));
+                assert_eq!(value.unwrap(), large);
+            }
+        });
+        RUN.with_borrow(|run| {
+            let run = run.as_ref().unwrap();
+            assert!(
+                run.constants
+                    .iter()
+                    .all(|constant| constant.known.is_none())
+            );
+            assert_eq!(run.made_members, 0);
         });
     }
 
