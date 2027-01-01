@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::ast::{Expr, infix_key};
 use crate::parser;
-use crate::stdlib::definition_seen_through;
+use crate::stdlib::{definition_seen_through, gives};
 use crate::substitution::substitute_expr;
 
 /// The expression a binary operator applied to two operands stands for.
@@ -49,8 +49,8 @@ pub(crate) fn standard_application(module: &str, operator: &str, args: &[Expr]) 
     STANDARD_INFIX_OPERATORS
         .iter()
         .find(|(writer, symbol, _)| {
-            let is_shown = *writer == module || (*writer == "Naturals" && module == "Integers");
-            is_shown && *infix_key(symbol) == *operator
+            let key = infix_key(symbol);
+            gives(module, writer, &key) && *key == *operator
         })
         .map(|(_, _, apply)| apply(Box::new(left.clone()), Box::new(right.clone())))
 }

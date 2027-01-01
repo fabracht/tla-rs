@@ -115,6 +115,7 @@ const STANDARD_MODULE_DIR: &str = "<standard module>";
 fn shipped_module_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
     STANDARD_MODULE_SOURCES
         .iter()
+        .chain(crate::stdlib::STANDARD_SOURCES.iter())
         .chain(COMMUNITY_MODULE_SOURCES.iter())
 }
 
@@ -195,8 +196,7 @@ struct ScopeNames {
     /// The module that writes each name or has it from an unnamed `INSTANCE`, for those that
     /// `EXTENDS` brings.
     origins: BTreeMap<Arc<str>, Arc<str>>,
-    /// Whether there can be more: a module is not found, or a file next to the spec that is not
-    /// read has the name of a standard module.
+    /// Whether there can be more: a module is not found.
     is_partial: bool,
 }
 
@@ -454,6 +454,9 @@ pub struct ModuleRegistry {
     exported: BTreeMap<Arc<str>, Arc<ScopeNames>>,
     declared: BTreeMap<Arc<str>, Arc<DeclaredNames>>,
     symbols: BTreeMap<Arc<str>, Arc<ShownSymbols>>,
+    /// Whether each module asked for is another one than the known one
+    /// ([`ModuleRegistry::is_replaced`]).
+    replaced: RefCell<BTreeMap<Arc<str>, bool>>,
 }
 
 /// The modules a module extends, each by the path it is found at, and the names
@@ -499,6 +502,7 @@ impl ModuleRegistry {
             exported: BTreeMap::new(),
             declared: BTreeMap::new(),
             symbols: BTreeMap::new(),
+            replaced: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -586,7 +590,15 @@ impl ModuleRegistry {
         let symbols = BTreeSet::new();
         let parsed =
             parse_module_source(&content.ok()?, &self.overrides, &symbols, &self.selections);
-        Some(FileImports::of(name, &parsed.ok()?.0))
+        Some(self.imports_of_files(name, &parsed.ok()?.0, base_path))
+    }
+
+    /// The [`FileImports`] of `module`, without the standard modules.
+    fn imports_of_files(&self, name: &str, module: &Spec, base_path: &Path) -> FileImports {
+        let mut imports = FileImports::of(name, module);
+        let is_file = |module: &Arc<str>| !self.is_standard(module, base_path);
+        imports.imported.retain(is_file);
+        imports
     }
 
     /// The module `name` parsed from its file, naming the nested modules it sees by their paths.
@@ -700,7 +712,12 @@ impl ModuleRegistry {
         let side_effect = self
             .has_side_effect
             .then(|| crate::ast::SIDE_EFFECT_KEY.into());
-        let symbols: BTreeSet<Arc<str>> = symbols.iter().cloned().chain(side_effect).collect();
+        let symbols: BTreeSet<Arc<str>> = symbols
+            .iter()
+            .cloned()
+            .chain(side_effect)
+            .chain(self.replaced_book_modules(name, base_path))
+            .collect();
         let parsed = parse_module_source(content, &self.overrides, &symbols, &self.selections)?;
         let outermost = parsed.0.clone();
         let Some(module) = nested_module(parsed, name) else {
@@ -789,6 +806,7 @@ impl ModuleRegistry {
     /// module: `EXTENDS M` makes the modules written inside `M` visible, also to
     /// the modules named after it, and `INSTANCE M` does not.
     fn link(&mut self, spec: &mut Spec, base_path: &Path) {
+        self.leave_out_native_instances(spec, base_path);
         let extended = self.link_extends(spec, base_path);
         let around = spec
             .nested
@@ -806,6 +824,37 @@ impl ModuleRegistry {
                 inst.module_name = path;
             }
         }
+    }
+
+    /// Takes out of `spec`, a module named like a standard one, each instance that only definitions
+    /// left to the native operators use and whose module does not parse, or imports one that does
+    /// not: tla-rs cannot read a module that defines `+`, and nothing here needs it.
+    fn leave_out_native_instances(&mut self, spec: &mut Spec, base_path: &Path) {
+        for alias in std::mem::take(&mut spec.written_names.native_instances) {
+            let is_instance = |inst: &InstanceDecl| inst.alias.as_ref() == Some(&alias);
+            let instances = spec.instances.iter().filter(|inst| is_instance(inst));
+            let modules: Vec<Arc<str>> = instances.map(|inst| inst.module_name.clone()).collect();
+            if !self.all_parse(modules, base_path) {
+                spec.instances.retain(|inst| !is_instance(inst));
+            }
+        }
+    }
+
+    /// Whether each of `modules`, and each one they import, parses if it is found.
+    fn all_parse(&mut self, modules: Vec<Arc<str>>, base_path: &Path) -> bool {
+        let mut pending = modules;
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if self.is_standard(&name, base_path) || !seen.insert(name.clone()) {
+                continue;
+            }
+            match self.load(&name, base_path) {
+                Ok(module) => pending.extend(referenced_modules(module)),
+                Err(ModuleError::ParseError(_)) => return false,
+                Err(_) => continue,
+            }
+        }
+        true
     }
 
     /// Takes out of `spec` each named instance of a module that it has an instance of under the
@@ -891,7 +940,7 @@ impl ModuleRegistry {
         visited: &mut BTreeSet<Arc<str>>,
     ) -> Option<Arc<str>> {
         modules.iter().find_map(|module| {
-            if crate::stdlib::is_stdlib_module(module) || !visited.insert(module.clone()) {
+            if self.is_standard(module, base_path) || !visited.insert(module.clone()) {
                 return None;
             }
             let outline = self.outline(module, base_path)?;
@@ -1037,7 +1086,7 @@ impl ModuleRegistry {
             if *name == *module {
                 return true;
             }
-            if !crate::stdlib::is_stdlib_module(&name)
+            if !self.is_standard(&name, base_path)
                 && seen.insert(name.clone())
                 && let Some(outline) = self.outline(&name, base_path)
             {
@@ -1091,7 +1140,7 @@ impl ModuleRegistry {
         let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
         let mut pending = modules_of(spec, spec_path);
         while let Some(name) = pending.pop() {
-            if crate::stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
+            if self.is_standard(&name, spec_path) || !seen.insert(name.clone()) {
                 continue;
             }
             let Ok(module) = self.load(&name, spec_path).cloned() else {
@@ -1117,13 +1166,39 @@ impl ModuleRegistry {
         self.unknown_in(spec, &imported, spec_path)
     }
 
+    /// Why `module` cannot use an operator of a standard module that it uses.
+    fn unimported_in(&mut self, module: &Spec, spec_path: &Path) -> Option<String> {
+        let is_imported = |name: &str| self.imports(module, name, spec_path);
+        let name = crate::stdlib::unimported_operator(module, is_imported)?;
+        let writer = crate::stdlib::defining_module(name)?;
+        let unnamed = module.instances.iter().filter(|inst| inst.alias.is_none());
+        let is_replaced = module
+            .extends
+            .iter()
+            .chain(unnamed.map(|inst| &inst.module_name))
+            .any(|imported| **imported == *writer && !self.is_standard(imported, spec_path));
+        if !is_replaced {
+            return Some(crate::stdlib::not_imported(name, writer));
+        }
+        let is_local = self
+            .load(writer, spec_path)
+            .is_ok_and(|file| file.local_definitions.contains(name));
+        let reason = match is_local {
+            true => "defines it LOCAL, so no other module sees it",
+            false => "does not define it",
+        };
+        Some(format!(
+            "Unknown operator `{name}`: the file {writer}.tla, read in place of the standard module {writer}, {reason}"
+        ))
+    }
+
     fn unknown_in(
         &mut self,
         module: &Spec,
         imported: &ScopeNames,
         spec_path: &Path,
     ) -> Option<String> {
-        crate::stdlib::unimported_operator(module, |name| self.imports(module, name, spec_path))
+        self.unimported_in(module, spec_path)
             .or_else(|| self.undeclared_in(module, imported))
             .or_else(|| self.not_in_instance(module, imported, spec_path))
     }
@@ -1245,13 +1320,12 @@ impl ModuleRegistry {
         if let Some(known) = self.exported.get(module) {
             return known.clone();
         }
-        if crate::stdlib::is_stdlib_module(module) {
+        if self.is_standard(module, base_path) {
             let mut names = ScopeNames {
                 definitions: crate::stdlib::plain_operators(module)
                     .iter()
                     .map(|name| Arc::from(*name))
                     .collect(),
-                is_partial: base_path.with_file_name(format!("{module}.tla")).exists(),
                 ..ScopeNames::default()
             };
             names.originate_in(module);
@@ -1366,12 +1440,10 @@ impl ModuleRegistry {
         if let Some(known) = self.symbols.get(module) {
             return known.clone();
         }
-        if crate::stdlib::is_stdlib_module(module) {
-            let shown = Arc::new(self.standard_symbols(module, base_path));
-            self.symbols.insert(module.clone(), shown.clone());
-            return shown;
-        }
-        let shown = Arc::new(self.symbols_of_file(module, base_path));
+        let shown = Arc::new(match self.is_standard(module, base_path) {
+            true => standard_symbols(module),
+            false => self.symbols_of_file(module, base_path),
+        });
         self.symbols.insert(module.clone(), shown.clone());
         shown
     }
@@ -1399,37 +1471,6 @@ impl ModuleRegistry {
         written
             .map(|(key, _)| (key.clone(), SymbolSource::Specification))
             .chain(passed_on)
-            .collect()
-    }
-
-    /// The [`redefinable_names`] that the standard module `module` shows. TLC loads a file of
-    /// this name next to the specification in its place. Its own implementations then count for
-    /// what the file shows, whether it defines or imports that.
-    fn standard_symbols(&mut self, module: &Arc<str>, base_path: &Path) -> ShownSymbols {
-        let implemented: BTreeSet<Arc<str>> = STANDARD_INFIX_OPERATORS
-            .iter()
-            .filter(|(writer, ..)| **writer == **module)
-            .map(|(_, symbol, _)| infix_key(symbol))
-            .chain(
-                parser::standard_names()
-                    .filter(|name| crate::stdlib::definition_seen_through(module, name).is_some())
-                    .map(crate::intern::intern),
-            )
-            .collect();
-        let is_replaced = base_path.with_file_name(format!("{module}.tla")).exists();
-        if is_replaced && self.load(module, base_path).is_ok() {
-            return self
-                .symbols_of_file(module, base_path)
-                .into_iter()
-                .filter(|(key, source)| {
-                    *source == SymbolSource::Standard || implemented.contains(key)
-                })
-                .map(|(key, _)| (key, SymbolSource::Standard))
-                .collect();
-        }
-        redefinable_names()
-            .filter(|key| implemented.contains(key))
-            .map(|key| (key, SymbolSource::Standard))
             .collect()
     }
 
@@ -1466,7 +1507,7 @@ impl ModuleRegistry {
         if let Some(known) = self.declared.get(module) {
             return known.clone();
         }
-        if crate::stdlib::is_stdlib_module(module) {
+        if self.is_standard(module, base_path) {
             return Arc::default();
         }
         let Ok(loaded) = self.load(module, base_path) else {
@@ -1515,17 +1556,12 @@ impl ModuleRegistry {
             None => name,
         };
         let filename = format!("{}.tla", name);
-        let base_dir = root.parent().unwrap_or(Path::new("."));
-        let candidate = base_dir.join(&filename);
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-
-        for search_path in &self.search_paths {
-            let candidate = search_path.join(&filename);
-            if candidate.exists() {
-                return Ok(candidate);
-            }
+        let file = match crate::stdlib::is_stdlib_module(name) {
+            true => self.replacing_file(name, root),
+            false => self.module_file(name, root),
+        };
+        if let Some(file) = file {
+            return Ok(file);
         }
 
         let standard = Path::new(STANDARD_MODULE_DIR).join(&filename);
@@ -1539,8 +1575,93 @@ impl ModuleRegistry {
             .ok_or_else(|| ModuleError::NotFound(name.into()))
     }
 
+    /// The file `name.tla` next to the root module's file `root` or on a search path.
+    fn module_file(&self, name: &str, root: &Path) -> Option<PathBuf> {
+        let filename = format!("{name}.tla");
+        let base_dir = root.parent().unwrap_or(Path::new("."));
+        std::iter::once(base_dir)
+            .chain(self.search_paths.iter().map(PathBuf::as_path))
+            .map(|directory| directory.join(&filename))
+            .find(|candidate| candidate.exists())
+    }
+
+    /// The file that TLC loads in place of its own standard module `name`. Not the root module
+    /// `root`, nor the file of a module whose name differs in case, which a file system that
+    /// ignores case finds too.
+    fn replacing_file(&self, name: &str, root: &Path) -> Option<PathBuf> {
+        let file = self.module_file(name, root)?;
+        let is_other = file == root
+            || crate::source::read_module(&file)
+                .ok()
+                .and_then(|content| parser::module_name(&content))
+                .is_some_and(|written| *written != *name && written.eq_ignore_ascii_case(name));
+        (!is_other).then_some(file)
+    }
+
+    /// Whether `name` is a standard module, with native operators. It is none when a file takes
+    /// its place, or that of a module it uses, unless the file has the standard text or that of the
+    /// book "Specifying Systems". Such a module is read like any other, and a standard one without a
+    /// file from [`crate::stdlib::STANDARD_SOURCES`].
+    pub(crate) fn is_standard(&self, name: &str, base_path: &Path) -> bool {
+        crate::stdlib::is_stdlib_module(name)
+            && (crate::stdlib::is_native_part(name) || !self.is_replaced(name, base_path))
+    }
+
+    /// The [`crate::ast::replaced_module_key`] of each module of the book "Specifying Systems"
+    /// that the text of the standard module `name` in the book means and that is another one here.
+    fn replaced_book_modules(&self, name: &str, base_path: &Path) -> Vec<Arc<str>> {
+        crate::stdlib::BOOK_SOURCES
+            .iter()
+            .filter(|(module, _)| {
+                crate::stdlib::is_stdlib_module(name) && self.is_replaced(module, base_path)
+            })
+            .map(|(module, _)| crate::ast::replaced_module_key(module))
+            .collect()
+    }
+
+    /// Whether the module `name`, a standard one or one of [`crate::stdlib::BOOK_SOURCES`], is not
+    /// the known one, because of its file or that of a module it uses.
+    fn is_replaced(&self, name: &str, base_path: &Path) -> bool {
+        if let Some(known) = self.replaced.borrow().get(name) {
+            return *known;
+        }
+        let is_replaced = match self.replacing_file(name, root_file(base_path)) {
+            Some(file) => crate::source::read_module(file)
+                .ok()
+                .and_then(|content| parser::standard_text_imports(name, &content))
+                .is_none_or(|used| used.iter().any(|used| self.is_replaced(used, base_path))),
+            None => {
+                !crate::stdlib::is_stdlib_module(name)
+                    || crate::stdlib::modules_used_by(name)
+                        .iter()
+                        .any(|used| self.is_replaced(used, base_path))
+            }
+        };
+        self.replaced.borrow_mut().insert(name.into(), is_replaced);
+        is_replaced
+    }
+
     pub fn get(&self, name: &str) -> Option<&Spec> {
         self.modules.get(name)
+    }
+
+    /// A warning for the module `root` named `name`, and for each one loaded so far, that defines
+    /// symbols in its own way which keep their standard meaning.
+    fn native_symbol_warnings(&self, name: &Arc<str>, root: &Spec) -> Vec<String> {
+        std::iter::once((name, root))
+            .chain(&self.modules)
+            .filter(|(_, module)| !module.written_names.native_symbols.is_empty())
+            .map(|(name, module)| {
+                let symbols: Vec<String> = (module.written_names.native_symbols.iter())
+                    .map(|key| format!("`{}`", crate::ast::written_name(key)))
+                    .collect();
+                format!(
+                    "the definitions of {} in {name}.tla are not used: tla-rs cannot redefine these \
+                     symbols, which keep the meaning they have in the standard module {name}",
+                    symbols.join(", ")
+                )
+            })
+            .collect()
     }
 
     /// Parses the loaded module `name` again with its uses of the built-in infix
@@ -1878,7 +1999,6 @@ impl FileImports {
             nested.extend(module.nested_modules.keys().cloned());
             pending.extend(module.nested_modules.values().map(Arc::as_ref));
         }
-        imported.retain(|file: &Arc<str>| !crate::stdlib::is_stdlib_module(file));
         Self { nested, imported }
     }
 }
@@ -1890,7 +2010,7 @@ impl FileImports {
 fn file_circle(spec: &Spec, spec_path: &Path) -> Option<Vec<Arc<str>>> {
     let root: Arc<str> = spec_path.file_stem()?.to_str()?.into();
     let registry = ModuleRegistry::for_spec(spec);
-    let of_root = FileImports::of(&root, spec);
+    let of_root = registry.imports_of_files(&root, spec, spec_path);
     let mut pending: VecDeque<Arc<str>> = of_root.imported.iter().cloned().collect();
     let mut files = IndexMap::from([(root, of_root)]);
     while let Some(name) = pending.pop_front() {
@@ -2008,7 +2128,7 @@ pub fn merge_root_declarations(
     let own_names = named(spec);
     let ReparsedMerge {
         warnings: reparse_warnings,
-        repeated,
+        merge_warnings,
         merged,
     } = merge_root_module(spec, MergeOf::Root, spec_path);
     if merged.is_ok() {
@@ -2024,7 +2144,7 @@ pub fn merge_root_declarations(
         .into_iter()
         .filter(|warning| !(slash_defined && warning.value == parser::SLASH_DIVISION_WARNING))
         .chain(
-            repeated
+            merge_warnings
                 .into_iter()
                 .map(|message| crate::span::Spanned::new(message, crate::span::Span::default())),
         )
@@ -2094,7 +2214,9 @@ fn module_closure(spec: &Spec, resolver: &mut InstanceResolver) -> Vec<(Arc<str>
     let mut pending = referenced(spec);
     let mut closure: Vec<(Arc<str>, SlashUses)> = Vec::new();
     while let Some(name) = pending.pop() {
-        if crate::stdlib::is_stdlib_module(&name) || closure.iter().any(|(seen, _)| *seen == name) {
+        if resolver.registry.is_standard(&name, &resolver.spec_path)
+            || closure.iter().any(|(seen, _)| *seen == name)
+        {
             continue;
         }
         let spec_path = resolver.spec_path.clone();
@@ -2370,7 +2492,7 @@ fn with_repeated_instances(module: &Spec) -> std::borrow::Cow<'_, Spec> {
 
 /// The path of a module, `M!N`, as messages show it.
 fn shown_path(path: &str) -> String {
-    let names: Vec<&str> = path.rsplit('!').collect();
+    let names: Vec<&str> = crate::stdlib::base_module(path).rsplit('!').collect();
     names.join(" in ")
 }
 
@@ -2393,7 +2515,7 @@ fn reject_wrong_substitutions(
     let mut pending: Vec<Arc<str>> = referenced_modules(spec).into_iter().chain(nested).collect();
     let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
     while let Some(name) = pending.pop() {
-        if crate::stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
+        if resolver.registry.is_standard(&name, &resolver.spec_path) || !seen.insert(name.clone()) {
             continue;
         }
         let spec_path = resolver.spec_path.clone();
@@ -2519,7 +2641,7 @@ fn merge_root_module(spec: &mut Spec, merge: MergeOf, spec_path: &Path) -> Repar
     sharing_module_parses(|| match file_circle(spec, spec_path) {
         Some(circle) => ReparsedMerge {
             warnings: None,
-            repeated: BTreeSet::new(),
+            merge_warnings: BTreeSet::new(),
             merged: Err(describe_circle(&circle)),
         },
         None => merge_reparsing(spec, merge, spec_path, spec_path),
@@ -2541,8 +2663,9 @@ enum MergePass {
 struct ReparsedMerge {
     /// The warnings of its last parse, when it had to be parsed again.
     warnings: Option<Vec<crate::span::Spanned<String>>>,
-    /// The warnings of [`ModuleRegistry::keep_first_instances`].
-    repeated: BTreeSet<String>,
+    /// The warnings of [`ModuleRegistry::keep_first_instances`] and
+    /// [`ModuleRegistry::native_symbol_warnings`].
+    merge_warnings: BTreeSet<String>,
     merged: Result<(), String>,
 }
 
@@ -2554,9 +2677,9 @@ fn merge_reparsing(
     source_path: &Path,
 ) -> ReparsedMerge {
     let mut reparse_warnings = None;
-    let mut repeated = BTreeSet::new();
+    let mut merge_warnings = BTreeSet::new();
     let merged = loop {
-        match merge_pass(spec, merge, spec_path, source_path, &mut repeated) {
+        match merge_pass(spec, merge, spec_path, source_path, &mut merge_warnings) {
             Ok(MergePass::Merged) => break Ok(()),
             Ok(MergePass::Reparsed(warnings)) => reparse_warnings = Some(warnings),
             Ok(MergePass::Selected) => {}
@@ -2565,7 +2688,7 @@ fn merge_reparsing(
     };
     ReparsedMerge {
         warnings: reparse_warnings,
-        repeated,
+        merge_warnings,
         merged,
     }
 }
@@ -2575,11 +2698,11 @@ fn merge_pass(
     merge: MergeOf,
     spec_path: &Path,
     source_path: &Path,
-    repeated: &mut BTreeSet<String>,
+    warnings: &mut BTreeSet<String>,
 ) -> Result<MergePass, String> {
     let mut resolver = InstanceResolver::merging(merge, spec_path, ModuleRegistry::for_spec(spec));
     resolver.registry.link(spec, spec_path);
-    repeated.extend(resolver.registry.keep_first_instances(spec, spec_path)?);
+    warnings.extend(resolver.registry.keep_first_instances(spec, spec_path)?);
     let writer = writer_name(spec, source_path);
     resolver
         .registry
@@ -2696,6 +2819,7 @@ fn merge_pass(
         &declarations,
         spec.chooses_at_random() || resolver.registry.has_random_choice(),
     ))
+    .chain(resolver.registry.replaced_book_modules(&root, spec_path))
     .filter(|symbol| !spec.infix_symbols.contains(symbol))
     .collect();
     if !inherited.is_empty() {
@@ -2712,6 +2836,7 @@ fn merge_pass(
         *spec = reparsed;
         return Ok(MergePass::Reparsed(warnings));
     }
+    warnings.extend(resolver.registry.native_symbol_warnings(&root, spec));
     reject_slash_out_of_scope(spec, source_path, &mut resolver)?;
     reject_wrong_substitutions(spec, source_path, &mut resolver)?;
     spec.infix_symbols
@@ -2831,13 +2956,15 @@ struct HeldDefinition {
     origin: Arc<str>,
     /// Whether it comes by a `LOCAL INSTANCE`, so no module importing the holder gets it.
     is_local: bool,
+    /// Whether it is the native one of a standard module.
+    is_native: bool,
 }
 
 impl HeldDefinition {
     /// The module of the spec that holds the definition, `None` when it is the one of a
     /// standard module.
     fn spec_module(self) -> Option<Arc<str>> {
-        Some(self.holder).filter(|holder| !crate::stdlib::is_stdlib_module(holder))
+        (!self.is_native).then_some(self.holder)
     }
 }
 
@@ -2879,7 +3006,7 @@ impl SpecModules {
         if self.modules.contains(&module) || visiting.contains(&module) {
             return;
         }
-        let used = match crate::stdlib::is_stdlib_module(&module) {
+        let used = match self.registry.is_standard(&module, &self.spec_path) {
             true => crate::stdlib::modules_used_by(&module)
                 .iter()
                 .map(|used| Arc::from(*used))
@@ -2925,7 +3052,7 @@ impl SpecModules {
     /// The module `module` loaded, `None` for a standard module or one that does
     /// not load.
     fn load(&mut self, module: &str) -> Option<&Spec> {
-        if crate::stdlib::is_stdlib_module(module) {
+        if self.registry.is_standard(module, &self.spec_path) {
             return None;
         }
         self.registry.load(module, &self.spec_path).ok()
@@ -3014,10 +3141,15 @@ impl SpecModules {
                 holder: module.clone(),
                 origin: module.clone(),
                 is_local: false,
+                is_native: false,
             };
-            let found = if crate::stdlib::is_stdlib_module(imported) {
-                crate::stdlib::definition_seen_through(imported, name)
-                    .map(|writer| written_in(&Arc::from(writer)))
+            let found = if self.registry.is_standard(imported, &self.spec_path) {
+                crate::stdlib::definition_seen_through(imported, name).map(|writer| {
+                    HeldDefinition {
+                        is_native: true,
+                        ..written_in(&Arc::from(writer))
+                    }
+                })
             } else if let Some(loaded) = self.load(imported)
                 && loaded.definitions.contains_key(name)
             {
@@ -3052,10 +3184,12 @@ impl SpecModules {
                     holder: module.clone(),
                     origin: module.clone(),
                     is_local: instance == Some(true),
+                    is_native: false,
                 },
                 (false, Some(true)) => HeldDefinition {
                     holder: module.clone(),
                     is_local: true,
+                    is_native: false,
                     ..found
                 },
                 _ => found,
@@ -3070,9 +3204,9 @@ impl SpecModules {
         let modules = self.modules.clone();
         modules
             .into_iter()
-            .filter(|module| !crate::stdlib::is_stdlib_module(module))
             .filter(|module| {
-                !self.declares_constant(module, name)
+                !self.registry.is_standard(module, &self.spec_path)
+                    && !self.declares_constant(module, name)
                     && self.home_seen_by(module, name).as_ref() == home
                     && (home.is_some() || self.imports(module, name))
             })
@@ -3130,7 +3264,7 @@ impl SpecModules {
     /// whose text defines `name`, `None` for a built-in operator. Empty when
     /// `module` reaches no definition of `name`.
     pub(crate) fn definition_chain(&mut self, module: &str, name: &str) -> Vec<Option<Arc<str>>> {
-        if crate::stdlib::is_stdlib_module(module) {
+        if self.registry.is_standard(module, &self.spec_path) {
             return match crate::parser::builtin_arity(name) {
                 Some(_) => vec![None],
                 None => Vec::new(),
@@ -3199,7 +3333,7 @@ impl SpecModules {
             if visiting.contains(imported) {
                 continue;
             }
-            let reached = if crate::stdlib::is_stdlib_module(imported) {
+            let reached = if self.registry.is_standard(imported, &self.spec_path) {
                 match crate::stdlib::definition_seen_through(imported, name) {
                     Some(_) => vec![None],
                     None => Vec::new(),
@@ -3273,8 +3407,10 @@ impl SpecModules {
         let home = home.cloned();
         modules
             .into_iter()
-            .filter(|module| !crate::stdlib::is_stdlib_module(module))
-            .filter(|module| self.definition_chain(module, name).contains(&home))
+            .filter(|module| {
+                !self.registry.is_standard(module, &self.spec_path)
+                    && self.definition_chain(module, name).contains(&home)
+            })
             .collect()
     }
 }
@@ -3306,7 +3442,7 @@ pub fn module_parse_errors(spec: &Spec, spec_path: &Path) -> Vec<String> {
     let mut seen: BTreeSet<Arc<str>> = BTreeSet::new();
     let mut errors = Vec::new();
     while let Some(module) = pending.pop() {
-        if crate::stdlib::is_stdlib_module(&module)
+        if registry.is_standard(&module, spec_path)
             || root.as_deref() == Some(module.as_ref())
             || !seen.insert(module.clone())
         {
@@ -3345,7 +3481,7 @@ pub fn import_cycle(module: &Arc<str>, spec_path: &Path) -> Option<Vec<Arc<str>>
                 cycle.reverse();
                 return Some(cycle);
             }
-            if !crate::stdlib::is_stdlib_module(&imported) && !importer.contains_key(&imported) {
+            if !registry.is_standard(&imported, spec_path) && !importer.contains_key(&imported) {
                 importer.insert(imported.clone(), current.clone());
                 pending.push_back(imported);
             }
@@ -3696,10 +3832,53 @@ fn source_among(
 /// The [`redefinable_names`] that a module shows, each with the first definition of it.
 type ShownSymbols = BTreeMap<Arc<str>, SymbolSource>;
 
+/// The [`redefinable_names`] that the standard module `module` shows.
+fn standard_symbols(module: &str) -> ShownSymbols {
+    let is_infix = |key: &Arc<str>| {
+        let mut operators = STANDARD_INFIX_OPERATORS.iter();
+        operators.any(|(writer, symbol, _)| {
+            infix_symbol(key) == Some(*symbol) && crate::stdlib::gives(module, writer, key)
+        })
+    };
+    redefinable_names()
+        .filter(|key| {
+            crate::stdlib::definition_seen_through(module, key).is_some() || is_infix(key)
+        })
+        .map(|key| (key, SymbolSource::Standard))
+        .collect()
+}
+
+/// The [`crate::ast::replaced_module_key`] of each standard module that a module with these
+/// imports names and that a file takes the place of.
+fn replaced_modules(
+    extends: &[Arc<str>],
+    around: Option<&crate::ast::NestedScope>,
+    instances: &[InstanceDecl],
+    registry: &ModuleRegistry,
+    spec_path: &Path,
+) -> BTreeSet<Arc<str>> {
+    let extended_around = around.map_or(&[][..], |scope| &scope.extends);
+    let instances_around = around.map_or(&[][..], |scope| &scope.instances);
+    extends
+        .iter()
+        .chain(extended_around)
+        .chain(
+            instances
+                .iter()
+                .chain(instances_around)
+                .map(|inst| &inst.module_name),
+        )
+        .filter(|name| crate::stdlib::is_stdlib_module(name))
+        .filter(|name| !registry.is_standard(name, spec_path))
+        .map(|name| crate::ast::replaced_module_key(name))
+        .collect()
+}
+
 /// The [`redefinable_names`] that a module with these imports does not use as built in: the
 /// ones whose first definition among what it imports is not that of a standard module, and
 /// those that are constants or variables of what it extends, or of what the modules `around` it
-/// extend unless it imports the standard one itself. An `INSTANCE` shows neither.
+/// extend unless it imports the standard one itself. An `INSTANCE` shows neither. With them, its
+/// [`replaced_modules`].
 fn inherited_infix_symbols(
     extends: &[Arc<str>],
     around: Option<&crate::ast::NestedScope>,
@@ -3722,6 +3901,9 @@ fn inherited_infix_symbols(
                 .filter(|key| !extended.contains_key(key)),
         )
         .chain(extended_infix_constants(extends, registry, spec_path))
+        .chain(replaced_modules(
+            extends, around, instances, registry, spec_path,
+        ))
         .collect()
 }
 
@@ -3736,7 +3918,7 @@ fn extended_infix_constants(
     let mut pending = extends.to_vec();
     let mut seen = BTreeSet::new();
     while let Some(name) = pending.pop() {
-        if crate::stdlib::is_stdlib_module(&name) || !seen.insert(name.clone()) {
+        if registry.is_standard(&name, spec_path) || !seen.insert(name.clone()) {
             continue;
         }
         let Ok(module) = registry.load(&name, spec_path) else {
@@ -3779,7 +3961,7 @@ fn exported_standard_modules(
             continue;
         }
         seen.push(name.clone());
-        if crate::stdlib::is_stdlib_module(name) {
+        if resolver.registry.is_standard(name, &resolver.spec_path) {
             exported.insert(name.clone());
             if name.as_ref() == "Integers" {
                 exported.insert("Naturals".into());
@@ -3865,9 +4047,9 @@ fn shows_varying_definition(
 ) -> bool {
     let imported =
         exported_standard_modules(std::slice::from_ref(module), resolver, &mut Vec::new());
-    if VARYING_STANDARD_MODULES
+    if imported
         .iter()
-        .any(|name| imported.contains(*name))
+        .any(|name| VARYING_STANDARD_MODULES.contains(&crate::stdlib::base_module(name)))
     {
         return true;
     }
@@ -3915,25 +4097,7 @@ fn collect_declarations(
         return Ok(());
     }
     visited.push(name.clone());
-    if crate::stdlib::is_stdlib_module(name) {
-        if let Some(shadowing) = shadowing_module(name, resolver) {
-            let ShadowingModule {
-                constants,
-                constant_operators,
-                assumes,
-                assume_sites,
-            } = shadowing;
-            declarations.add(
-                &[],
-                &constants,
-                &constant_operators,
-                &DefinitionMap::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-            );
-            declarations.assumes.extend(assumes);
-            declarations.assume_sites.extend(assume_sites);
-        }
+    if resolver.registry.is_standard(name, &resolver.spec_path) {
         return Ok(());
     }
     let module = match resolver.registry.load(name, &resolver.spec_path) {
@@ -4486,7 +4650,10 @@ impl InstanceResolver {
         while let Some(module) = pending.pop() {
             let loaded = match &module {
                 None => root,
-                Some(name) if visited.contains(name) || crate::stdlib::is_stdlib_module(name) => {
+                Some(name)
+                    if visited.contains(name)
+                        || self.registry.is_standard(name, &self.spec_path) =>
+                {
                     continue;
                 }
                 Some(name) => match self.registry.load(name, &self.spec_path) {
@@ -4546,7 +4713,7 @@ impl InstanceResolver {
         visiting: &mut Vec<Arc<str>>,
     ) -> Option<Arc<str>> {
         if visiting.contains(module)
-            || crate::stdlib::is_stdlib_module(module)
+            || self.registry.is_standard(module, &self.spec_path)
             || !self.registry.can_show(module, name, &self.spec_path)
         {
             return None;
@@ -4604,7 +4771,10 @@ impl InstanceResolver {
             .iter()
             .filter(|inst| inst.alias.is_none())
         {
-            if crate::stdlib::is_stdlib_module(&inst.module_name) {
+            if self
+                .registry
+                .is_standard(&inst.module_name, &self.spec_path)
+            {
                 self.defer(&inst.module_name);
                 continue;
             }
@@ -4712,18 +4882,15 @@ impl InstanceResolver {
             .collect()
     }
 
-    /// What the module of each of `instances` declares. Leaves out a standard module that
-    /// a file shadows, and one that does not load.
+    /// What the module of each of `instances` declares. Leaves out one that does not load.
     fn instanced_declarations(&mut self, instances: &[InstanceDecl]) -> InstancedDeclarations {
         let mut declarations = InstancedDeclarations::new();
         for name in instances.iter().map(|inst| &inst.module_name) {
             if declarations.contains_key(name) {
                 continue;
             }
-            let is_known = match crate::stdlib::is_stdlib_module(name) {
-                true => shadowing_module(name, self).is_none(),
-                false => self.registry.load(name, &self.spec_path).is_ok(),
-            };
+            let is_known = self.registry.is_standard(name, &self.spec_path)
+                || self.registry.load(name, &self.spec_path).is_ok();
             if is_known {
                 let declared = self.registry.declared_names(name, &self.spec_path);
                 declarations.insert(name.clone(), declared);
@@ -5046,7 +5213,11 @@ impl InstanceResolver {
             .iter()
             .filter(|(name, _)| !seen.iter().any(|(replaced, _)| replaced == name));
         seen.extend(kept.cloned().collect::<Vec<_>>());
-        if seen.is_empty() || crate::stdlib::is_stdlib_module(&inst.module_name) {
+        if seen.is_empty()
+            || self
+                .registry
+                .is_standard(&inst.module_name, &self.spec_path)
+        {
             return Vec::new();
         }
         let declared =
@@ -5076,10 +5247,10 @@ impl InstanceResolver {
             Err(_) => return Vec::new(),
         };
         visiting.push(name.clone());
-        for extended in extends
-            .iter()
-            .filter(|extended| !crate::stdlib::is_stdlib_module(extended))
-        {
+        for extended in &extends {
+            if self.registry.is_standard(extended, &self.spec_path) {
+                continue;
+            }
             for declared_name in self.declared_with_extends(extended, select, visiting) {
                 if !declared.contains(&declared_name) {
                     declared.push(declared_name);
@@ -5179,7 +5350,7 @@ impl InstanceResolver {
         loading.push(name.clone());
         let mut inner = Imports::default();
         for extended in &extends {
-            if crate::stdlib::is_stdlib_module(extended) {
+            if self.registry.is_standard(extended, &self.spec_path) {
                 self.defer(extended);
             } else {
                 let around = scope_around(&inner.scopes, extended);
@@ -5655,15 +5826,23 @@ fn shown_name(module: &str, name: &Arc<str>, hidden: &BTreeSet<Arc<str>>) -> Arc
     }
 }
 
+/// Whether importing `modules` gives the operator with the key `name` of the module `writer`.
+fn gives_any(modules: &BTreeSet<Arc<str>>, writer: &str, name: &str) -> bool {
+    modules
+        .iter()
+        .any(|module| crate::stdlib::gives(module, writer, name))
+}
+
 /// Whether one of the standard `modules` defines `name`.
 fn is_standard(name: &str, modules: &BTreeSet<Arc<str>>) -> bool {
+    let is_given = |writer: &str| gives_any(modules, writer, name);
     match name {
-        "Nat" => modules.contains("Naturals"),
-        "Int" => modules.contains("Integers"),
+        "Nat" => is_given("Naturals"),
+        "Int" => is_given("Integers"),
         _ => {
             parser::builtin_arity(name).is_some()
                 || STANDARD_INFIX_OPERATORS.iter().any(|(module, symbol, _)| {
-                    infix_symbol(name) == Some(*symbol) && modules.contains(*module)
+                    infix_symbol(name) == Some(*symbol) && is_given(module)
                 })
         }
     }
@@ -5694,7 +5873,8 @@ fn standard_definitions(
     let named = parser::standard_names()
         .filter(|name| {
             crate::stdlib::defining_module(name).is_some_and(|module| {
-                modules.contains(module) && (module != "TLC" || registry.selects_operator(name))
+                gives_any(modules, module, name)
+                    && (module != "TLC" || registry.selects_operator(name))
             })
         })
         .map(|name| (key(name.into()), name))
@@ -5706,7 +5886,7 @@ fn standard_definitions(
         });
     STANDARD_INFIX_OPERATORS
         .iter()
-        .filter(|(module, _, _)| modules.contains(*module))
+        .filter(|(module, symbol, _)| gives_any(modules, module, &infix_key(symbol)))
         .map(|(_, symbol, operator)| (key(infix_key(symbol)), operator))
         .filter(|(key, _)| !definitions.contains_key(key))
         .map(|(key, operator)| {
@@ -5813,35 +5993,6 @@ fn scoped_instance(
         local: false,
         ..nested
     }
-}
-
-/// The constants, constant operators, `ASSUME`s and where each is written, of a
-/// module.
-struct ShadowingModule {
-    constants: Vec<Arc<str>>,
-    constant_operators: BTreeMap<Arc<str>, usize>,
-    assumes: Vec<Expr>,
-    assume_sites: Vec<crate::ast::AssumeSite>,
-}
-
-/// The constants and assumptions of a module file next to the spec named like
-/// the standard module `name`, which TLC loads in place of the standard one:
-/// tla-rs keeps its own definitions of the standard module, and declares the
-/// file's constants and checks its assumptions. `None` when there is no such
-/// file, or it cannot be loaded.
-fn shadowing_module(name: &str, resolver: &mut InstanceResolver) -> Option<ShadowingModule> {
-    resolver
-        .spec_path
-        .with_file_name(format!("{name}.tla"))
-        .exists()
-        .then(|| resolver.registry.load(name, &resolver.spec_path).ok())
-        .flatten()
-        .map(|module| ShadowingModule {
-            constants: module.constants.clone(),
-            constant_operators: module.constant_operators.clone(),
-            assumes: module.assumes.clone(),
-            assume_sites: module.assume_sites.clone(),
-        })
 }
 
 /// The names of `links` that `definitions` does not define, each with the key of
@@ -6389,7 +6540,10 @@ pub fn resolve_instance_list(
             None => &no_interface,
         };
 
-        if crate::stdlib::is_stdlib_module(&inst.module_name) && inst.alias.is_some() {
+        if inst.alias.is_some()
+            && crate::stdlib::is_stdlib_module(&inst.module_name)
+            && registry.get(&inst.module_name).is_none()
+        {
             let has_params = !inst.params.is_empty();
             let standard = standard_definitions(
                 &interface.standard_modules,

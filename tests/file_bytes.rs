@@ -91,3 +91,25 @@ fn an_imported_module_is_read_like_the_root() {
     std::fs::remove_dir_all(&folder).expect("remove folder");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
+
+#[test]
+fn a_file_named_like_a_standard_module_is_read_like_any_other() {
+    let folder = folder("standard");
+    write(
+        &folder,
+        "S.tla",
+        &[HEADER, b"EXTENDS Bags\nInv == Mine = 1\n", BODY],
+    );
+    write(
+        &folder,
+        "Bags.tla",
+        &[
+            MARK,
+            b"---- MODULE Bags ----\n\\* caf\xe9\nMine == 1\n====\n",
+        ],
+    );
+    write(&folder, "S.cfg", &[CFG, b"INVARIANT Inv\n"]);
+    let output = check(&folder, "S.tla");
+    std::fs::remove_dir_all(&folder).expect("remove folder");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
