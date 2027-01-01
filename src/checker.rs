@@ -973,10 +973,12 @@ pub fn unknown_operator(
         .map(|inst| &inst.module_name)
         .chain(&spec.extends)
         .collect();
-    stdlib::unimported_operator(spec, |name| {
+    let is_imported = |name: &str| {
         let gives = |module: &&Arc<str>| stdlib::definition_seen_through(module, name).is_some();
         imported.iter().any(gives)
-    })
+    };
+    let name = stdlib::unimported_operator(spec, is_imported)?;
+    Some(stdlib::not_imported(name, stdlib::defining_module(name)?))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1013,7 +1015,7 @@ fn load_module_extends(
 
     ancestors.push(name.clone());
     for ext in &child_extends {
-        if !stdlib::is_stdlib_module(ext) {
+        if !registry.is_standard(ext, spec_path) {
             is_merged &=
                 load_module_extends(ext, spec_path, registry, extended_defs, ancestors, merged)?;
         }
@@ -1039,7 +1041,7 @@ fn load_instanced_module(
     spec_path: &std::path::Path,
     quiet: bool,
 ) -> Result<(), PrepareSpecError> {
-    if stdlib::is_stdlib_module(name) || !loaded.insert(name.clone()) {
+    if registry.is_standard(name, spec_path) || !loaded.insert(name.clone()) {
         return Ok(());
     }
     match registry.load(name, spec_path) {
@@ -1273,7 +1275,7 @@ fn resolve_run_instances(
         .collect();
     let mut instances = Vec::new();
     while let Some((inst, enclosing)) = pending.pop_front() {
-        if stdlib::is_stdlib_module(&inst.module_name) {
+        if registry.is_standard(&inst.module_name, spec_path) {
             instances.push(inst);
             continue;
         }
@@ -1341,11 +1343,11 @@ pub(crate) fn load_instances(
                 eprintln!("  Resolved {} instance(s)", total);
             }
             let varying = varying_let_instances(&instances, &resolution, spec, spec_path);
-            let (static_instances, param_instances, instance_vars) = resolution;
+            let (static_instances, param_instances, abstract_states) = resolution;
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
             crate::eval::set_varying_instances(varying);
-            crate::eval::set_resolved_instance_vars(instance_vars);
+            crate::eval::set_resolved_abstract_states(abstract_states);
             crate::scopes::load_renamed_instances(spec, defs);
             let written = defs.values().map(|(_, body)| body.as_ref());
             let run = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
@@ -1405,7 +1407,7 @@ pub fn prepare_spec(
         let mut registry = ModuleRegistry::for_spec(spec);
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
-            if stdlib::is_stdlib_module(module) {
+            if registry.is_standard(module, spec_path) {
                 continue;
             }
             is_merged &= load_module_extends(
@@ -2047,7 +2049,7 @@ fn check_prepared(
                         .to_string(),
                 ));
             }
-            match crate::refinement::RefinementSpec::resolve(alias, spec) {
+            match crate::refinement::RefinementSpec::resolve(alias, spec, &defs) {
                 Ok(resolved) => Some(resolved),
                 Err(message) => {
                     return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(
@@ -6127,6 +6129,11 @@ fn property_json(property: &PropertyStats) -> String {
         json_string(name),
         depths.join(", ")
     )
+}
+
+/// The JSON object for an `error` found before there is a [`CheckResult`].
+pub fn error_to_json(error: &str) -> String {
+    format!(r#"{{"status": "error", "error": {}}}"#, json_string(error))
 }
 
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {

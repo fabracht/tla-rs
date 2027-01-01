@@ -19,7 +19,9 @@ fn assert_value_with(
     let root =
         format!("{imports}\nInit == out = 0\nNext == UNCHANGED out\nInv == {value} = {expected}");
     for engine in ["walker", "inference"] {
-        let dir = std::env::temp_dir().join(format!("tla_name_conflicts_{name}_{engine}"));
+        let process = std::process::id();
+        let dir =
+            std::env::temp_dir().join(format!("tla_name_conflicts_{process}_{name}_{engine}"));
         std::fs::create_dir_all(&dir).unwrap();
         for (module, text) in modules.iter().chain(&[("Spec", root.as_str())]) {
             let text = format!("---- MODULE {module} ----\n{text}\n====\n");
@@ -359,7 +361,9 @@ fn a_standard_module_can_be_the_first() {
 }
 
 /// A module file named like a standard module stands for it, so it brings in the operators that
-/// it defines and no others. All values are TLC's.
+/// it defines and no others, with the meaning it gives them. All values are TLC's except those of
+/// "with", "extending" and "instancing", where TLC's Java override of `\o` in Sequences ignores
+/// the definition.
 #[test]
 fn a_file_replaces_a_standard_module() {
     let one = ("OneJoin", "f \\o g == 1");
@@ -389,19 +393,19 @@ fn a_file_replaces_a_standard_module() {
             "with",
             "f \\o g == 5",
             "INSTANCE Sequences\nINSTANCE OneJoin",
-            "<<3, 4>>",
+            "5",
         ),
         (
             "extending",
             "EXTENDS TwoJoin",
             "INSTANCE Sequences\nINSTANCE OneJoin",
-            "<<3, 4>>",
+            "2",
         ),
         (
             "instancing",
             "INSTANCE TwoJoin",
             "INSTANCE Sequences\nINSTANCE OneJoin",
-            "<<3, 4>>",
+            "2",
         ),
         (
             "instancing_locally",

@@ -69,6 +69,7 @@ pub(super) struct Part {
     reaches_primed: RefCell<Vec<(Arc<str>, bool)>>,
     expansion: OnceCell<Option<Expansion>>,
     mentioned: RefCell<Vec<(Arc<str>, bool)>>,
+    read_variables: OnceCell<Vec<Arc<str>>>,
 }
 
 impl Part {
@@ -80,6 +81,7 @@ impl Part {
             reaches_primed: RefCell::default(),
             expansion: OnceCell::new(),
             mentioned: RefCell::default(),
+            read_variables: OnceCell::new(),
         }
     }
 
@@ -102,6 +104,11 @@ impl Part {
     /// `search` tells the first time.
     pub(super) fn reaches_primed(&self, name: &Arc<str>, search: impl FnOnce() -> bool) -> bool {
         answer_for(&self.reaches_primed, name, search)
+    }
+
+    /// The variables the part reads, which `search` finds the first time.
+    pub(super) fn read_variables(&self, search: impl FnOnce() -> Vec<Arc<str>>) -> &[Arc<str>] {
+        self.read_variables.get_or_init(search)
     }
 
     /// Whether one of `args`, the arguments of the call the part is, mentions `name`.

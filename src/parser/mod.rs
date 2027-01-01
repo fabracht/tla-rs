@@ -6,12 +6,14 @@ mod precedence;
 mod primary;
 mod spec;
 mod standard_names;
+mod standard_text;
 mod subexpression;
 
 pub(crate) use self::constant_level::can_branch;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;
+pub(crate) use self::standard_text::standard_text_imports;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -224,6 +226,7 @@ fn parse_as_written(
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
+    let of_native = parser.leave_native_definitions(symbols);
     for symbol in symbols {
         if **symbol == *crate::ast::SIDE_EFFECT_KEY {
             parser.has_side_effect = true;
@@ -232,6 +235,8 @@ fn parse_as_written(
         } else if let Some((path, name, is_standard)) = crate::ast::extended_name(symbol) {
             let extended = parser.extended_names.entry(path.into()).or_default();
             extended.insert(name.into(), is_standard);
+        } else if let Some(module) = symbol.strip_suffix(crate::ast::REPLACED_ENDING) {
+            parser.replaced_modules.insert(module.into());
         } else if let Some(name) = symbol.strip_prefix('!') {
             parser.selected_operators.insert(name.into());
         } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
@@ -247,6 +252,7 @@ fn parse_as_written(
         }
     }
     parser.name_own_operators();
+    parser.used_standard.extend(of_native);
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();

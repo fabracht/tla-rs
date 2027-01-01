@@ -69,6 +69,9 @@ enum Binders {
     /// Each by a name of its own: the name as written and how many binders are around it,
     /// counted from the number here, so no binder has the name of one it is inside of.
     Distinct(usize),
+    /// Each by the number alone of the name of [`Binders::Distinct`], so that expressions that
+    /// differ in the names of their binders are equal.
+    Numbered(usize),
     /// Each by the name `written` gives for it, unless one of the binders `around`, given by
     /// the name before and after, has it and is used inside.
     Written {
@@ -207,19 +210,23 @@ fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     NAMING.with(|cell| new_names(&cell.borrow().binders, names, inside))
 }
 
+/// `names` with the numbers from `level` on behind what `kept` leaves of each.
+fn numbered(names: &[Arc<str>], level: usize, kept: fn(&str) -> &str) -> Vec<Arc<str>> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| match is_exchangeable(name) {
+            true => name_at_level(kept(name), level + index),
+            false => name.clone(),
+        })
+        .collect()
+}
+
 fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     match binders {
         Binders::Kept => crate::primed_bindings::names_avoiding_capture(names),
-        Binders::Distinct(level) => Some(
-            names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| match is_exchangeable(name) {
-                    true => name_at_level(name_without_level(name), level + index),
-                    false => name.clone(),
-                })
-                .collect(),
-        ),
+        Binders::Distinct(level) => Some(numbered(names, *level, name_without_level)),
+        Binders::Numbered(level) => Some(numbered(names, *level, |_| "")),
         Binders::Written { written, around } => Some(
             names
                 .iter()
@@ -373,14 +380,14 @@ fn is_defined_around(name: &Arc<str>) -> bool {
 fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
     let enter = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
-        Binders::Distinct(level) => *level += names.len(),
+        Binders::Distinct(level) | Binders::Numbered(level) => *level += names.len(),
         Binders::Written { around, .. } => {
             around.extend(names.iter().cloned().zip(new.iter().cloned()));
         }
     };
     let leave = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
-        Binders::Distinct(level) => *level -= names.len(),
+        Binders::Distinct(level) | Binders::Numbered(level) => *level -= names.len(),
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
     NAMING.with(enter);
@@ -428,6 +435,14 @@ pub(crate) fn with_distinct_binders(
 ) -> (Vec<Arc<str>>, Expr) {
     naming_binders(Binders::Distinct(level), || {
         substitute_operator(params, body, subs)
+    })
+}
+
+/// The operator `params` `body` with each of its parameters, binders and `LET` operators named by
+/// how many are around it: two operators that differ only in these names become equal.
+pub(crate) fn with_numbered_binders(params: &[Arc<str>], body: &Expr) -> (Vec<Arc<str>>, Expr) {
+    naming_binders(Binders::Numbered(0), || {
+        substitute_operator(params, body, &[])
     })
 }
 
