@@ -254,7 +254,7 @@ fn sweep_to_json(sweep_name: &str, runs: &[SweepRun]) -> String {
             format!(
                 r#"{{"value": {}, "result": {}}}"#,
                 value_to_json(&run.value),
-                check_result_to_json(&run.result, &run.spec)
+                run.result_json
             )
         })
         .collect();
@@ -269,14 +269,15 @@ fn sweep_to_json(sweep_name: &str, runs: &[SweepRun]) -> String {
 struct SweepRun {
     value: Value,
     label: String,
-    spec: Spec,
     result: CheckResult,
+    result_json: String,
+    failures: Vec<String>,
 }
 
 impl SweepRun {
     fn found_something_wrong(&self) -> bool {
         extract_stats(&self.result).is_none_or(|stats| stats.violation_count > 0)
-            || !sweep_failures(&self.result, &self.spec).is_empty()
+            || !self.failures.is_empty()
     }
 }
 
@@ -346,7 +347,8 @@ fn run_sweep(
         runs.push(SweepRun {
             value: val.clone(),
             label,
-            spec,
+            result_json: check_result_to_json(&result, &spec),
+            failures: sweep_failures(&result, &spec),
             result,
         });
     }
@@ -401,8 +403,8 @@ fn print_sweep_table(sweep_name: &str, runs: &[SweepRun], prop_names: &[Arc<str>
     for run in runs {
         let SweepRun {
             label,
-            spec,
             result,
+            failures,
             ..
         } = run;
         let counted_stats = extract_stats(result).or(result.stats_before_error());
@@ -436,7 +438,7 @@ fn print_sweep_table(sweep_name: &str, runs: &[SweepRun], prop_names: &[Arc<str>
                 println!("  {}: {errors}", property.name);
             }
         }
-        for failure in sweep_failures(result, spec) {
+        for failure in failures {
             println!("  {failure}");
         }
     }
