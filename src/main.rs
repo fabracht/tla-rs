@@ -246,31 +246,10 @@ fn ended_early(result: &CheckResult) -> bool {
     }
 }
 
-/// The JSON object of a sweep: what a run with `--json` prints, for each value.
-fn sweep_to_json(sweep_name: &str, runs: &[SweepRun]) -> String {
-    let runs: Vec<String> = runs
-        .iter()
-        .map(|run| {
-            format!(
-                r#"{{"value": {}, "result": {}}}"#,
-                value_to_json(&run.value),
-                run.result_json
-            )
-        })
-        .collect();
-    format!(
-        r#"{{"constant": {}, "runs": [{}]}}"#,
-        value_to_json(&Value::Str(sweep_name.into())),
-        runs.join(", ")
-    )
-}
-
 /// The check of a specification with one of the values of a sweep.
 struct SweepRun {
-    value: Value,
     label: String,
     result: CheckResult,
-    result_json: String,
     failures: Vec<String>,
 }
 
@@ -317,7 +296,11 @@ fn run_sweep(
 
     let mut runs: Vec<SweepRun> = Vec::new();
 
-    for val in sweep_values {
+    if !shows_table {
+        let constant = value_to_json(&Value::Str(sweep_name.into()));
+        print!(r#"{{"constant": {constant}, "runs": ["#);
+    }
+    for (at, val) in sweep_values.iter().enumerate() {
         let label = format_value_short(val);
         let mut domains = base_domains.clone();
         domains.insert(sweep_name.into(), val.clone());
@@ -342,12 +325,15 @@ fn run_sweep(
                 ),
                 None => println!("    error"),
             }
+        } else {
+            let separator = if at == 0 { "" } else { ", " };
+            let value = value_to_json(val);
+            let result = check_result_to_json(&result, &spec);
+            print!(r#"{separator}{{"value": {value}, "result": {result}}}"#);
         }
 
         runs.push(SweepRun {
-            value: val.clone(),
             label,
-            result_json: check_result_to_json(&result, &spec),
             failures: sweep_failures(&result, &spec),
             result,
         });
@@ -356,7 +342,7 @@ fn run_sweep(
     if shows_table {
         print_sweep_table(sweep_name, &runs, &config.count_properties);
     } else {
-        println!("{}", sweep_to_json(sweep_name, &runs));
+        println!("]}}");
     }
 
     if runs.iter().any(SweepRun::found_something_wrong) {
