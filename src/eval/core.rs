@@ -1971,8 +1971,9 @@ fn fn_call_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    let is_native = || !defs.contains_key(name);
     match name.as_ref() {
-        "BitAnd" => {
+        "BitAnd" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitAnd expects 2 args, got {}",
@@ -1983,7 +1984,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a & b));
         }
-        "BitOr" => {
+        "BitOr" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitOr expects 2 args, got {}",
@@ -1994,7 +1995,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a | b));
         }
-        "BitXor" => {
+        "BitXor" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitXor expects 2 args, got {}",
@@ -2005,7 +2006,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a ^ b));
         }
-        "BitNot" => {
+        "BitNot" if is_native() => {
             if args.len() != 1 {
                 return Err(EvalError::domain_error(format!(
                     "BitNot expects 1 arg, got {}",
@@ -2015,7 +2016,7 @@ fn fn_call_value(
             let a = eval_int(&args[0], env, defs)?;
             return Ok(Value::Int(!a));
         }
-        "ShiftLeft" | "LeftShift" => {
+        "ShiftLeft" | "LeftShift" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "{} expects 2 args, got {}",
@@ -2033,7 +2034,7 @@ fn fn_call_value(
             }
             return Ok(Value::Int(a << b));
         }
-        "ShiftRight" | "RightShift" => {
+        "ShiftRight" | "RightShift" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "{} expects 2 args, got {}",

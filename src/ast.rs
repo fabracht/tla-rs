@@ -1113,6 +1113,16 @@ pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
     format!("!{name}").into()
 }
 
+/// The ending of a [`replaced_module_key`].
+pub(crate) const REPLACED_ENDING: &str = "(file)";
+
+/// The key in [`Spec::infix_symbols`] that tells that a file takes the place of the standard
+/// module `module`, which the module imports, or that `module` is not the one of the book
+/// "Specifying Systems" ([`crate::stdlib::BOOK_SOURCES`]).
+pub(crate) fn replaced_module_key(module: &str) -> Arc<str> {
+    format!("{module}{REPLACED_ENDING}").into()
+}
+
 /// The ending of a [`used_standard_key`].
 pub(crate) const USED_STANDARD_ENDING: &str = "(set)";
 
@@ -1227,6 +1237,12 @@ pub struct WrittenNames {
     pub functions: BTreeSet<Arc<str>>,
     /// The instances left out because the module has one of the same module under the name.
     pub repeated: Vec<InstanceDecl>,
+    /// The symbols that a module named like a standard one defines in its own way and that keep
+    /// their standard meaning, because tla-rs cannot redefine them, by their [`infix_key`].
+    pub native_symbols: BTreeSet<Arc<str>>,
+    /// The named instances of such a module that only definitions left to the native operators
+    /// use.
+    pub native_instances: BTreeSet<Arc<str>>,
 }
 
 /// Where a nested module is written, and what it sees there.
@@ -1455,6 +1471,12 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// The modules that the module's `EXTENDS` names.
+    pub fn written_extends(&self) -> impl Iterator<Item = &str> {
+        let extends = self.extends.iter().map(AsRef::as_ref);
+        extends.filter(|module| !crate::stdlib::is_native_part(module))
+    }
+
     /// Whether a module of the specification is known to have a side effect.
     pub(crate) fn has_side_effect(&self) -> bool {
         self.infix_symbols.contains(SIDE_EFFECT_KEY)

@@ -446,15 +446,9 @@ fn print_sweep_table(sweep_name: &str, runs: &[SweepRun], prop_names: &[Arc<str>
 
 fn print_spec_header(spec_path: &str, spec: &Spec) {
     println!("Checking spec: {}", spec_path);
-    if !spec.extends.is_empty() {
-        println!(
-            "  Extends: {}",
-            spec.extends
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    let extends: Vec<&str> = spec.written_extends().collect();
+    if !extends.is_empty() {
+        println!("  Extends: {}", extends.join(", "));
     }
     match spec.vars.is_empty() {
         true => println!("  Variables: none"),
