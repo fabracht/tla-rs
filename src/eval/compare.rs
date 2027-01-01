@@ -874,9 +874,46 @@ fn is_not_among(member: Option<&Value>, set: &BTreeSet<Value>) -> bool {
 /// that a set asked about once is not read whole.
 const ORDERED_MEMBERS: usize = 32;
 
-/// A set with more members is asked for what they have in common, once it was asked about
-/// before, instead of comparing each of them with the value.
+/// A set with more members that are short, asked about a short value, is asked for what they
+/// have in common, once it was asked about before, instead of comparing each of them with the
+/// value.
 const SCANNED_MEMBERS: usize = 16;
+
+/// How many atoms and collections a short value is made of at most. What members have in common is found from the
+/// whole of each and compared with the whole of a value, where comparing two values mostly ends
+/// at the first atoms that differ.
+const SHORT_VALUE: usize = 16;
+
+/// Whether a `set` of at most [`ORDERED_MEMBERS`] is asked for what its members have in common.
+fn is_summarized_when_small(set: &BTreeSet<Value>, value: &Value) -> bool {
+    set.len() > SCANNED_MEMBERS && is_short(value) && set.iter().next_back().is_some_and(is_short)
+}
+
+/// Whether `value` is made of at most [`SHORT_VALUE`] atoms and collections, where a set of
+/// atoms counts as one.
+fn is_short(value: &Value) -> bool {
+    atoms_left(value, SHORT_VALUE).is_some()
+}
+
+/// What is left of `room` after the atoms and collections of `value`, if it has no more.
+fn atoms_left(value: &Value, room: usize) -> Option<usize> {
+    let left = room.checked_sub(1)?;
+    match value {
+        Value::Tuple(parts) => parts
+            .iter()
+            .try_fold(left, |left, part| atoms_left(part, left)),
+        Value::Record(fields) => fields
+            .values()
+            .try_fold(left, |left, part| atoms_left(part, left)),
+        Value::Fn(entries) => entries.iter().try_fold(left, |left, (key, part)| {
+            atoms_left(part, atoms_left(key, left)?)
+        }),
+        Value::Set(members) if atom_kind(members).is_none() => members
+            .iter()
+            .try_fold(left, |left, member| atoms_left(member, left)),
+        _ => Some(left),
+    }
+}
 
 /// The first member of `set` that `value`, which is not in it, cannot be compared
 /// with. The members are compared with `value` one by one only when there are few,
@@ -890,7 +927,11 @@ fn incomparable_member<'a>(value: &Value, set: &'a Arc<BTreeSet<Value>>) -> Opti
         Some(Some(false)) => None,
         Some(Some(true)) => set.first(),
         _ if set.len() <= FEW_MEMBERS => set.iter().find(incomparable),
-        _ if set.len() > SCANNED_MEMBERS && all_comparable_once_asked(set, value) => None,
+        _ if (set.len() > ORDERED_MEMBERS || is_summarized_when_small(set, value))
+            && all_comparable_once_asked(set, value) =>
+        {
+            None
+        }
         _ if set.len() <= ORDERED_MEMBERS
             && !matches!(value, Value::Set(_))
             && set.iter().all(|member| holds_a_difference(member, value)) =>
@@ -1295,6 +1336,20 @@ mod tests {
         assert!(compared(100) >= 20);
         assert_eq!((101..110).map(compared).sum::<usize>(), 0);
         assert!(value_contains(&set, &Value::Int(1)).is_err());
+    }
+
+    /// A scan of long members ends at their first atoms that differ, which costs less than what
+    /// they have in common.
+    #[test]
+    fn a_small_set_of_long_members_is_scanned_for_each_value() {
+        let message = |n: i64| {
+            let log = Value::Tuple(Arc::new((0..30).map(Value::Int).collect()));
+            pair(Value::Int(n), log)
+        };
+        let set = Value::set((1..=20).map(message).collect());
+        let compared =
+            |n: i64| comparisons_of(|| assert!(!value_contains(&set, &message(n)).unwrap()));
+        assert_eq!((100..110).map(compared).sum::<usize>(), 10 * 20 * 2);
     }
 
     fn choices() -> Vec<Value> {
