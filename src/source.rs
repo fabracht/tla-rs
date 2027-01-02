@@ -4,8 +4,9 @@ use std::sync::Arc;
 use crate::span::Span;
 
 /// What a byte that is not part of a UTF-8 character is added to for the character it is read as:
-/// one for private use, that no name can have and that is no blank or operator.
-const PRIVATE_USE: u32 = 0x0010_FE00;
+/// one for private use, that no name can have and that is no blank or operator. It is a single
+/// UTF-16 unit, which is what the elements of a string and the columns of a line are counted in.
+const PRIVATE_USE: u32 = 0xE900;
 
 /// The text of the file at `path`. Each byte that is not part of a UTF-8 character is read as a
 /// character of its own, so a file saved in Latin-1 can be checked. So is each byte of one of

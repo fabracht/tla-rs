@@ -750,7 +750,7 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
                     "--scenario requires a scenario string or @filename",
                 )?;
                 if let Some(filename) = arg.strip_prefix('@') {
-                    match fs::read_to_string(filename) {
+                    match read_text(filename) {
                         Ok(content) => scenario_input = Some(content),
                         Err(e) => {
                             return Err(Failure::usage(format!(

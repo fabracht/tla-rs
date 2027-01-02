@@ -79,7 +79,41 @@ fn different_bytes_of_strings_stay_different() {
     assert_eq!(spec(b"\xe9"), Some(12));
     assert_eq!(spec("é".as_bytes()), Some(0));
     assert_eq!(spec("\u{f7e9}".as_bytes()), Some(0));
-    assert_eq!(spec("\u{10fee9}".as_bytes()), Some(0));
+    assert_eq!(spec("\u{e9e9}".as_bytes()), Some(0));
+}
+
+#[test]
+fn a_byte_that_is_not_utf8_is_one_element_of_a_string() {
+    let invariants: [&[u8]; 4] = [
+        b"Len(\"caf\xe9\") = 4",
+        b"SubSeq(\"caf\xe9s\", 5, 5) = \"s\"",
+        b"Tail(\"\xe9s\") = \"s\"",
+        b"SubSeq(\"\xe9\", 1, 1) # SubSeq(\"\xe8\", 1, 1)",
+    ];
+    for invariant in invariants {
+        let spec = [
+            HEADER,
+            b"EXTENDS Sequences\nInv == ",
+            invariant,
+            b"\n",
+            BODY,
+        ];
+        let found = code("element", &spec, &[CFG, b"INVARIANT Inv\n"]);
+        assert_eq!(found, Some(0), "{}", invariant.escape_ascii());
+    }
+}
+
+#[test]
+fn a_byte_that_is_not_utf8_takes_one_column() {
+    let bullets: &[u8] = b"Inv == ~ (* caf\xe9 *) /\\ x = 1\n                    /\\ x = 2\n";
+    let spec = [
+        HEADER,
+        b"VARIABLE x\n",
+        bullets,
+        &BODY[b"VARIABLE x\n".len()..],
+    ];
+    let found = code("column", &spec, &[CFG, b"INVARIANT Inv\n"]);
+    assert_eq!(found, Some(0));
 }
 
 #[test]
