@@ -3095,6 +3095,26 @@ impl SpecModules {
             .and_then(HeldDefinition::spec_module)
     }
 
+    /// Whether `name` is a constant or a variable of `module`, or of one that it extends.
+    pub(crate) fn declares(&mut self, module: &Arc<str>, name: &str) -> bool {
+        let mut pending = vec![module.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(module) = pending.pop() {
+            if !seen.insert(module.clone()) {
+                continue;
+            }
+            let Some(loaded) = self.load(&module) else {
+                continue;
+            };
+            let mut declared = loaded.constants.iter().chain(&loaded.vars);
+            if declared.any(|declared| declared.as_ref() == name) {
+                return true;
+            }
+            pending.extend(loaded.extends.iter().cloned());
+        }
+        false
+    }
+
     /// [`Self::home_seen_by`] for the root module `root`, named `root_name`.
     pub(crate) fn home_seen_by_root(
         &mut self,

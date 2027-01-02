@@ -1107,9 +1107,9 @@ fn show_replacements(overridden: &mut Spec) {
     }
 }
 
-/// Points each of `overrides` whose uses are in a module that sees another
-/// definition of the target's name at a copy of the target, which is the one the
-/// root sees: the module would take the name for the definition it sees. In a
+/// Points each of `overrides` whose uses are in a module where the target's name
+/// means something else at a copy of the target, which is the one the root sees:
+/// the module would take the name for its own. In a
 /// specification with a side effect every target without parameters is copied: TLC
 /// walks it as it is written where it replaces another, and uses its value elsewhere.
 /// Returns the targets to copy.
@@ -1486,8 +1486,8 @@ impl<'a> ModuleView<'a> {
         false
     }
 
-    /// Whether one of `modules` sees a definition of `name` other than the one the
-    /// root module sees.
+    /// Whether `name` means something else in one of `modules` than in the root module: another
+    /// definition, a constant or a variable.
     fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
         let home = self.root_home(name);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1495,8 +1495,10 @@ impl<'a> ModuleView<'a> {
             return modules
                 .iter()
                 .filter(|module| self.root_name.as_ref() != Some(module))
-                .filter_map(|module| loaded.home_seen_by(module, name))
-                .any(|seen| Some(seen) != home);
+                .any(|module| {
+                    let seen = loaded.home_seen_by(module, name);
+                    seen.is_some() && seen != home || loaded.declares(module, name)
+                });
         }
         false
     }

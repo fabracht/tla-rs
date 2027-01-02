@@ -302,3 +302,50 @@ Inv == TRUE";
     let files = [("Spec", root), ("Other", "E == 5\nUses == E")];
     assert_run("uses_imported", &files, "E <- D", HOLDS, shown);
 }
+
+/// The replacement of `Op` is the `Late` of the root, also in a module in which that name is a
+/// constant or a variable (#950).
+#[test]
+fn a_replacement_is_not_taken_for_a_name_that_a_module_declares() {
+    let base = ("Base", "Op == 1\nOf(a) == a");
+    let declares = ("Declares", "CONSTANT Late\nVARIABLE LateOf");
+    for (name, abstract_module, others, instance) in [
+        (
+            "constant",
+            "EXTENDS Base, Integers\nCONSTANT Late\nV == <<Op, Of(1), Late>>",
+            vec![],
+            "INSTANCE Abstract WITH Late <- 3",
+        ),
+        (
+            "variable",
+            "EXTENDS Base, Integers\nVARIABLE Late\nV == <<Op, Of(1), Late>>",
+            vec![],
+            "INSTANCE Abstract WITH Late <- 3",
+        ),
+        (
+            "extended",
+            "EXTENDS Base, Declares\nV == <<Op, Of(1), LateOf>>",
+            vec![declares],
+            "INSTANCE Abstract WITH Late <- 2, LateOf <- 3",
+        ),
+        (
+            "instanced",
+            "J == INSTANCE Leaf WITH Late <- 3\nV == J!V",
+            vec![(
+                "Leaf",
+                "EXTENDS Base\nCONSTANT Late\nV == <<Op, Of(1), Late>>",
+            )],
+            "INSTANCE Abstract",
+        ),
+    ] {
+        let root = format!(
+            "EXTENDS Base, Integers\nVARIABLE x\nLate == x + 7\nLateOf(a) == a + 10\n\
+             I == {instance}\nInit == x = 0\nNext == x < 1 /\\ x' = x + 1\n\
+             Inv == I!V = <<x + 7, 11, 3>>"
+        );
+        let mut files = vec![("Spec", root.as_str()), base, ("Abstract", abstract_module)];
+        files.extend(others);
+        let name = format!("declared_{name}");
+        assert_run(&name, &files, "Op <- Late Of <- LateOf", HOLDS, "No errors");
+    }
+}
