@@ -935,7 +935,7 @@ impl Replacement {
 
 /// Everything `spec` checks besides its definitions, and whether it is an action whose
 /// disjuncts have names.
-fn checked_expressions(spec: &mut Spec) -> impl Iterator<Item = (bool, &mut Expr)> {
+pub(crate) fn checked_expressions(spec: &mut Spec) -> impl Iterator<Item = (bool, &mut Expr)> {
     let fairness = spec.fairness.iter_mut().flat_map(|constraint| {
         let (FairnessConstraint::Weak(subscript, action)
         | FairnessConstraint::Strong(subscript, action)) = constraint;
