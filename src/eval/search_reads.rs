@@ -344,13 +344,25 @@ pub(crate) fn state_reads(
     (reads.search_data || !reads.variables.is_empty()).then_some(reads)
 }
 
-/// The definitions that `expr` uses, through what it uses as well, those of instances left out.
-pub(crate) fn definitions_used(expr: &Expr, defs: &Definitions) -> BTreeSet<Arc<str>> {
-    let used = uses_outside(expr, defs, &[], &|_| false, &|_| false).1;
-    used.into_iter()
-        .filter(|used| used.instance.is_none() && defs.contains_key(&used.name))
-        .map(|used| used.name)
-        .collect()
+/// Those of the definitions `sought` that `expr` uses, also through others, but not those that only
+/// one of them uses.
+pub(crate) fn first_used(
+    sought: &BTreeSet<Arc<str>>,
+    expr: &Expr,
+    defs: &Definitions,
+) -> BTreeSet<Arc<str>> {
+    let found = std::cell::RefCell::new(BTreeSet::new());
+    let is_one = |part: &Expr| match part {
+        Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..)
+            if sought.contains(name) =>
+        {
+            found.borrow_mut().insert(name.clone());
+            true
+        }
+        _ => false,
+    };
+    uses_outside(expr, defs, &[], &|_| false, &is_one);
+    found.into_inner()
 }
 
 /// Whether `expr` calls an operator of an instance.

@@ -46,7 +46,7 @@ impl Levels {
 enum Local {
     Value(Levels),
     Operator(Vec<Arc<str>>, Expr),
-    /// A recursive operator inside its own body, which adds nothing to the level of the rest.
+    /// A recursive operator inside its own body, which adds the level of its arguments to the rest.
     InProgress,
 }
 
@@ -259,10 +259,10 @@ impl<'a> LevelAnalysis<'a> {
         if self.vars.contains(name) {
             return Levels::both(Level::State);
         }
-        if self.defs.contains_key(name) {
-            return self.application(name, &[], &mut Vec::new());
-        }
-        Levels::CONSTANT
+        let params = self.defs.get(name).map_or(0, |(params, _)| params.len());
+        let arguments = vec![Levels::CONSTANT; params];
+        self.global_application(name, &arguments)
+            .unwrap_or(Levels::CONSTANT)
     }
 
     fn let_levels(
@@ -306,7 +306,7 @@ impl<'a> LevelAnalysis<'a> {
             Some((position, Local::Operator(params, _))) if params.len() == args.len() => {
                 self.local_application(position, &arg_levels, locals)
             }
-            Some((_, Local::InProgress)) => Levels::CONSTANT,
+            Some((_, Local::Value(operator))) => return arguments.max(*operator),
             Some(_) => return arguments,
             None => match self.global_application(name, &arg_levels) {
                 Some(body) => body,
@@ -345,7 +345,7 @@ impl<'a> LevelAnalysis<'a> {
             return Some(*levels);
         }
         if !self.in_progress.insert(name.clone()) {
-            return Some(Levels::CONSTANT);
+            return None;
         }
         let (params, body) = (params.clone(), body.clone());
         let levels = self.applied_body(&params, &body, arg_levels, &mut Vec::new());
@@ -380,7 +380,8 @@ mod tests {
 
     const MODULE: &str = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n\
         Inc == x < 2 /\\ x' = x + 1 /\\ y' = y\nChanged(v) == v' # v\nEn(a) == ENABLED a\n\
-        Ap(F(_)) == F(1)\nP == TRUE\n====";
+        Ap(F(_)) == F(1)\nRECURSIVE Until(_, _)\n\
+        Until(n, a) == IF n = 0 THEN a ELSE Until(n - 1, a /\\ x' = n)\nP == TRUE\n====";
 
     fn classify(property: &str) -> Result<Vec<PropertyPart>, String> {
         let module = MODULE.replace("P == TRUE", &format!("P == {property}"));
@@ -410,6 +411,9 @@ mod tests {
             "[]Changed(x)",
             "[](UNCHANGED y)",
             "[]({x' : z \\in {1}} = {x})",
+            "[]Ap(Changed)",
+            "[](LET Same(v) == v' = v IN Ap(Same))",
+            "[]Until(2, TRUE)",
         ] {
             let error = classify(property).unwrap_err();
             assert!(

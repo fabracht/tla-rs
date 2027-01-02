@@ -1071,6 +1071,42 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
             HOLDS,
         ),
         (
+            "action_through_a_value",
+            "Inner == z\nLate == Twice * 0\nLateOf(a) == Op = 99 /\\ x' = a",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Op <- Late Twice <- Inner Of <- LateOf",
+            HOLDS,
+        ),
+        (
+            "action_of_an_operator_parameter",
+            "Late == LET Do(F(_), n) == F(n) Step(n) == x' = n + 1 /\\ z = 0 IN Do(Step, 1)",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_a_recursion",
+            "RECURSIVE Do(_, _)\n\
+             Do(n, a) == IF n = 0 THEN a ELSE Do(n - 1, a /\\ x' = n + z)\nLate == Do(2, TRUE)",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_an_instance",
+            "J == INSTANCE Steps\nLate == J!Step",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "value_of_an_instance",
+            "J == INSTANCE Steps\nLate == LET next == z' IN J!Next",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
             "used_by_init_only",
             "Late == z + 5",
             "INSTANCE Shared\nInit == Op = 5\nNext == FALSE",
@@ -1117,7 +1153,9 @@ fn replaced_in_shape(late: &str, module: &str) -> String {
         "VARIABLE z\nINSTANCE Shared\n{late}\nI == INSTANCE Shape\nInit == x = 1 /\\ z = 0\n\
          Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
          ---- MODULE Shape ----\nEXTENDS Naturals\n{module}\n{init}====\n\
-         ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op"
+         ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op\n====\n\
+         ---- MODULE Steps ----\nEXTENDS Naturals\nVARIABLES x, z\n\
+         Step == x' = x + 1 /\\ z = 0\nNext == z + 5"
     )
 }
 
