@@ -6,6 +6,8 @@ use crate::checker::format_value;
 
 use super::beat::run_beat;
 use super::manifest::Manifest;
+#[cfg(feature = "embed-wasm")]
+use crate::source::{read_module, read_text};
 
 const TEMPLATE: &str = include_str!("templates/walkthrough.html");
 
@@ -110,12 +112,10 @@ fn variant_constant_json(raw: &str) -> J {
 fn build_variants(manifest_dir: &Path, manifest: &Manifest) -> J {
     let mut map = Map::new();
     for (name, variant) in &manifest.variants {
-        let spec = std::fs::read_to_string(manifest_dir.join(&variant.spec)).unwrap_or_default();
+        let spec = read_module(manifest_dir.join(&variant.spec)).unwrap_or_default();
         let cfg = match &variant.config {
-            Some(c) => std::fs::read_to_string(manifest_dir.join(c)).ok(),
-            None => {
-                std::fs::read_to_string(manifest_dir.join(&variant.spec).with_extension("cfg")).ok()
-            }
+            Some(c) => read_text(manifest_dir.join(c)).ok(),
+            None => read_text(manifest_dir.join(&variant.spec).with_extension("cfg")).ok(),
         };
         let constants: Map<String, J> = variant
             .constants

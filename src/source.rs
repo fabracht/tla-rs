@@ -3,9 +3,13 @@ use std::sync::Arc;
 
 use crate::span::Span;
 
-/// The text of the file at `path`. A byte that is not part of a UTF-8 character is
-/// read as the Latin-1 character with its number, so a file saved in Latin-1 can be
-/// checked and two different bytes in strings stay different.
+/// What a byte that is not part of a UTF-8 character is added to for the character it is read as.
+/// These are for private use, so no text has them, no name can, and none is a blank or an operator.
+const PRIVATE_USE: u32 = 0xF700;
+
+/// The text of the file at `path`. Each byte that is not part of a UTF-8 character is read as a
+/// character of its own, so a file saved in Latin-1 can be checked, and two strings with
+/// different bytes stay different.
 pub fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::fs::read(path).map(decode)
 }
@@ -28,10 +32,14 @@ fn decode(bytes: Vec<u8>) -> String {
                 chunk
                     .valid()
                     .chars()
-                    .chain(chunk.invalid().iter().map(|&byte| char::from(byte)))
+                    .chain(chunk.invalid().iter().map(|&byte| private(byte)))
             })
             .collect()
     })
+}
+
+fn private(byte: u8) -> char {
+    char::from_u32(PRIVATE_USE + u32::from(byte)).unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
 #[derive(Clone)]

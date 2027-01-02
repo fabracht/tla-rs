@@ -55,6 +55,18 @@ fn a_byte_that_is_not_utf8_is_accepted() {
 }
 
 #[test]
+fn a_byte_that_is_not_utf8_is_an_error_in_code() {
+    for byte in [b"\xe9", b"\xa0", b"\x85", b"\xac", b"\xd7"] {
+        let definition = [b"A == 1 ", &byte[..], b"\n"].concat();
+        assert_eq!(
+            code("code", &[HEADER, &definition, BODY], &[CFG]),
+            Some(150),
+            "{byte:?}"
+        );
+    }
+}
+
+#[test]
 fn different_bytes_of_strings_stay_different() {
     let spec = |second: &'static [u8]| {
         code(
@@ -65,7 +77,7 @@ fn different_bytes_of_strings_stay_different() {
     };
     assert_eq!(spec(b"\xe8"), Some(0));
     assert_eq!(spec(b"\xe9"), Some(12));
-    assert_eq!(spec("é".as_bytes()), Some(12));
+    assert_eq!(spec("é".as_bytes()), Some(0));
 }
 
 #[test]
