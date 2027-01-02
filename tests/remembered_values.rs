@@ -345,3 +345,88 @@ ASSUME \A n \in Nodes : HasBoth(Edges, n)";
     assert_eq!(code, Some(0), "{text}");
     assert!(started.elapsed().as_secs() < 60, "{text}");
 }
+
+/// Whether a value is in a `UNION` of sets such as `SUBSET S` is found without building them,
+/// which these are too large for, also where they read the state.
+#[test]
+fn membership_in_a_union_is_tested_in_its_members() {
+    for (name, definitions, exit_code, expected) in [
+        (
+            "subsets",
+            r"Inv == {x + 30} \in UNION {SUBSET (1..(n + x)) : n \in 1..40}",
+            0,
+            "No errors found",
+        ),
+        (
+            "constant",
+            r"Inv == {30} \in UNION {SUBSET (1..n) : n \in 1..40}",
+            0,
+            "No errors found",
+        ),
+        (
+            "through_a_definition",
+            "Sets == UNION {SUBSET (1..(30 + x)), SUBSET {50, x}}\nInv == {x + 30} \\in Sets",
+            0,
+            "No errors found",
+        ),
+        (
+            "in_none",
+            r"Inv == {x + 41} \notin UNION {SUBSET (1..(n + x)) : n \in 1..40}",
+            0,
+            "No errors found",
+        ),
+        (
+            "in_none_later",
+            r"Inv == {33 - x} \in UNION {SUBSET (x..n) : n \in 30..32}",
+            12,
+            "(Inv) violated",
+        ),
+    ] {
+        let name = format!("union_{name}");
+        let cfg = format!("{PLAIN}INVARIANT Inv");
+        assert_run(&name, definitions, &cfg, exit_code, expected);
+    }
+}
+
+/// A `UNION` tested in its members has the elements and the errors that it has when it is built.
+#[test]
+fn a_union_tested_in_its_members_is_the_one_that_is_built() {
+    for (name, definitions, exit_code, expected) in [
+        (
+            "kinds",
+            r"Inv == /\ <<1, x>> \in UNION {SUBSET (0..x), [1..2 -> 0..(x + 1)], Seq({9})}
+       /\ {x} \in UNION {SUBSET (0..x), [1..2 -> 0..x]}",
+            0,
+            "No errors found",
+        ),
+        (
+            "listed_too",
+            r"Pairs == UNION {[1..n -> 0..1] : n \in 1..2}
+Inv == <<1, 0>> \in Pairs /\ Cardinality(Pairs) = 6 /\ <<1, 2>> \notin Pairs",
+            0,
+            "No errors found",
+        ),
+        (
+            "empty",
+            r"Inv == x \notin UNION {[1..n -> 1..0] : n \in 1..2}",
+            0,
+            "No errors found",
+        ),
+        (
+            "incomparable",
+            r"Inv == x \notin UNION {SUBSET (0..n) : n \in x..2}",
+            75,
+            "Attempted to check equality of the set",
+        ),
+        (
+            "error_in_another_member",
+            r"Inv == {1} \in UNION {SUBSET (1..(6 \div n)) : n \in 0..x + 1}",
+            75,
+            "ivision by zero",
+        ),
+    ] {
+        let name = format!("union_as_built_{name}");
+        let cfg = format!("{PLAIN}INVARIANT Inv");
+        assert_run(&name, definitions, &cfg, exit_code, expected);
+    }
+}

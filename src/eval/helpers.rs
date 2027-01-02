@@ -3,7 +3,7 @@ use super::compare::{
     MembersKind, every_part_contained, is_untyped_model, not_a_member_kind, not_in_interval,
     operand, set_contains, set_values_equal, value_contains,
 };
-use super::constant_expressions::{constant_value, in_constant_filter, known_in_filter};
+use super::constant_expressions::{constant_value, in_constant_set, known_in_filter};
 use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
 use super::global_state::note_enumeration_refused;
@@ -369,6 +369,72 @@ fn in_single_member_union(
     }
 }
 
+/// Whether membership in every member of the set of sets `sets` is decided from the
+/// expression of the member.
+fn has_symbolic_members(sets: &Expr, env: &Env, defs: &Definitions) -> bool {
+    match sets {
+        Expr::SetEnum(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|member| is_symbolic_set_expr(member, env, defs))
+        }
+        Expr::SetMap(_, _, member) => is_symbolic_set_expr(member, env, defs),
+        _ => false,
+    }
+}
+
+/// `val \in UNION sets`, where `union` is that `UNION`, for `sets` with
+/// [`has_symbolic_members`]: `val` is tested in every member, and the members are built
+/// only when those tests leave the answer open, as for a `val` that none of them has and
+/// that one cannot be compared with. An error of any member is raised, also when another
+/// one has `val`.
+fn in_symbolic_members(
+    val: &Value,
+    union: &Expr,
+    sets: &Expr,
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<bool> {
+    let answers = match sets {
+        Expr::SetEnum(members) => members
+            .iter()
+            .map(|member| operand_membership(|| in_set_symbolic(val, member, env, defs)))
+            .collect::<Result<Vec<_>>>()?,
+        Expr::SetMap(var, domain, member) => {
+            let Value::Set(bindings) = operand(eval(domain, env, defs))? else {
+                return in_evaluated_set(val, union, env, defs);
+            };
+            let prev = env.remove(var);
+            let answers = bindings
+                .iter()
+                .map(|binding| {
+                    env.insert(var.clone(), binding.clone());
+                    operand_membership(|| in_set_symbolic(val, member, env, defs))
+                })
+                .collect::<Result<Vec<_>>>();
+            match prev {
+                Some(old) => {
+                    env.insert(var.clone(), old);
+                }
+                None => {
+                    env.remove(var);
+                }
+            }
+            answers?
+        }
+        _ => return in_evaluated_set(val, union, env, defs),
+    };
+    if answers.iter().any(|answer| matches!(answer, Ok(true))) {
+        return Ok(true);
+    }
+    match <[Result<bool>; 1]>::try_from(answers) {
+        Ok([only]) => only,
+        Err(answers) if answers.iter().all(Result::is_ok) => Ok(false),
+        Err(_) => in_evaluated_set(val, union, env, defs),
+    }
+}
+
 /// Whether TLC keeps `S` in `{x \in S : P}` symbolic, testing membership in
 /// the filter without building it. TLC reduces `A \cap B` to an enumerable set
 /// when either side is enumerable, and `A \ B` when `A` is, then builds the
@@ -642,7 +708,7 @@ impl<'a> ReducedSet<'a> {
                 if *is_symbolic {
                     holds(env)
                 } else {
-                    in_constant_filter(self.written, val, env, defs, holds)
+                    in_constant_set(self.written, val, env, defs, holds)
                 }
             }
         }
@@ -847,6 +913,11 @@ pub(crate) fn in_set_symbolic(
                 in_set_symbolic(item, &sets[position], env, defs)
             })
         }
+        Expr::BigUnion(sets) if has_symbolic_members(sets, env, defs) => {
+            in_constant_set(set_expr, val, env, defs, |env| {
+                in_symbolic_members(val, set_expr, sets, env, defs)
+            })
+        }
         Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
             Some(membership) => membership,
             None => in_evaluated_set(val, set_expr, env, defs),
@@ -883,7 +954,7 @@ pub(crate) fn in_set_symbolic(
             if is_symbolic_set_expr(domain, env, defs) {
                 holds(env)
             } else {
-                in_constant_filter(set_expr, val, env, defs, holds)
+                in_constant_set(set_expr, val, env, defs, holds)
             }
         }
         Expr::FnCall(name, args) => match in_called_set(val, name, args, env, defs) {
@@ -910,6 +981,7 @@ fn is_tested_in_parts(body: &Expr, env: &Env, defs: &Definitions) -> bool {
         Expr::FnCall(name, _) => defs
             .get(name)
             .is_some_and(|(_, called)| is_structural_set_expr(called)),
+        Expr::BigUnion(sets) => has_symbolic_members(sets, env, defs),
         _ => false,
     };
     in_parts || is_symbolic_set_expr(body, env, defs)

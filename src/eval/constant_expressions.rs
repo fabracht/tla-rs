@@ -879,9 +879,13 @@ pub(super) fn constant_value(
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
     let found = match lookup(expr, env, defs) {
-        Lookup::Known(Known::Function(_)) if matches!(expr, Expr::SetFilter(..)) => Lookup::Keep {
-            changes: changes_of(expr),
-        },
+        Lookup::Known(Known::Function(_))
+            if matches!(expr, Expr::SetFilter(..) | Expr::BigUnion(_)) =>
+        {
+            Lookup::Keep {
+                changes: changes_of(expr),
+            }
+        }
         found => found,
     };
     match found {
@@ -929,11 +933,11 @@ pub(super) fn known_in_filter(
     }
 }
 
-/// Whether `element` is in the set `filter`, of which `holds` tests that one element.
-/// The answers for a constant filter are kept as the values of a function are, so that
-/// its predicate is evaluated once for each element it is asked for, and at no other.
-pub(super) fn in_constant_filter(
-    filter: &Expr,
+/// Whether `element` is in the filter or `UNION` `set`, of which `holds` tests that one
+/// element. The answers for a constant set are kept as the values of a function are, so
+/// that it is tested once for each element it is asked for, and not built.
+pub(super) fn in_constant_set(
+    set: &Expr,
     element: &Value,
     env: &mut Env,
     defs: &Definitions,
@@ -942,13 +946,13 @@ pub(super) fn in_constant_filter(
     if mismatch_is_false() {
         return holds(env);
     }
-    let answers = match lookup(filter, env, defs) {
-        Lookup::Known(Known::Value(set)) => return value_contains(&set, element),
+    let answers = match lookup(set, env, defs) {
+        Lookup::Known(Known::Value(built)) => return value_contains(&built, element),
         Lookup::Known(Known::Function(answers)) => answers,
         Lookup::Keep { changes } => {
             let answers = Rc::<KeptFunction>::default();
             keep(
-                filter,
+                set,
                 Known::Function(answers.clone()),
                 changes,
                 kept_so_far(),
