@@ -2840,6 +2840,15 @@ impl Normalizer<'_> {
     }
 }
 
+/// The name of the definition kept under `key`, `Module!Name#copy`, that linking the modules
+/// gives one that the root does not see.
+fn name_of_linked_key(key: &str) -> Option<&str> {
+    let (path, copy) = key.rsplit_once('#')?;
+    let is_copy = !copy.is_empty() && copy.bytes().all(|byte| byte.is_ascii_digit());
+    let (_, name) = path.rsplit_once('!').filter(|_| is_copy)?;
+    (!name.is_empty()).then_some(name)
+}
+
 /// The name a binder or an operator a `LET` declares has in the module, before a
 /// substitution gave it another.
 pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
@@ -2847,6 +2856,7 @@ pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
         return local_name_shown(name);
     }
     let name = crate::substitution::name_without_level(name);
+    let name = name_of_linked_key(name).unwrap_or(name);
     let mark = match infix_symbol(name) {
         Some(symbol) if symbol.starts_with('$') => crate::substitution::OWNED,
         _ => "$",

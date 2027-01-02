@@ -3685,16 +3685,19 @@ type Scopes = BTreeMap<Arc<str>, Vec<(Arc<str>, Expr)>>;
 
 /// What replaces the names that the module at the path `module`, written in the
 /// extended modules around it, sees of them ([`Scopes`]), and every meaning that a module in
-/// `scopes` gives for a [`crate::ast::around_key`], which the modules nested in others get too.
+/// `scopes` gives for a [`crate::ast::around_key`], which the modules nested in others get too,
+/// each once, as every module of a chain passes on those of the ones before it.
 fn scope_around(scopes: &Scopes, module: &str) -> Vec<(Arc<str>, Expr)> {
+    let is_meaning = |(name, _): &&(Arc<str>, Expr)| crate::ast::name_around(name).is_some();
     let mut around = Vec::new();
     let mut path = module;
     while let Some((outer, _)) = path.rsplit_once('!') {
         around.extend(scopes.get(outer).into_iter().flatten().cloned());
         path = outer;
     }
-    let is_meaning = |(name, _): &&(Arc<str>, Expr)| crate::ast::name_around(name).is_some();
     around.extend(scopes.values().flatten().filter(is_meaning).cloned());
+    let mut given = BTreeSet::new();
+    around.retain(|meaning| !is_meaning(&meaning) || given.insert(meaning.0.clone()));
     around
 }
 
@@ -5745,10 +5748,14 @@ impl InstanceResolver {
                 }
             }
         }
+        let given = declared_substitutions(substitutions, &declared);
         let inherited_by = |nested: &InstanceDecl| {
             let instanced = self.registry.get(&nested.module_name);
+            let around = scope_around(&inner.scopes, &nested.module_name).into_iter();
             [
-                scope_around(&inner.scopes, &nested.module_name),
+                around
+                    .map(|(name, meaning)| (name, substitute_expr(&meaning, &given)))
+                    .collect(),
                 inherited.clone(),
                 enclosing_instances(&path_renamings, instanced),
             ]

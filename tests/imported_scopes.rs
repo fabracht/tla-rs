@@ -305,3 +305,53 @@ fn a_chain_of_extended_nested_modules_keeps_their_names() {
         "<<<<4, 6>>, <<4, 6>>>>",
     );
 }
+
+/// What an unnamed `INSTANCE` substitutes reaches a module nested in one that the instanced
+/// module extends.
+#[test]
+fn a_substituted_constant_reaches_a_module_nested_in_an_extended_one() {
+    let around = ("A", "CONSTANT Foo\n---- MODULE In ----\nW == Foo\n====");
+    let instanced = ("M", "EXTENDS A\nK == INSTANCE In\nT == K!W");
+    for (name, own, given) in [
+        ("SubstitutedDefined", "Foo == 99\n", "2"),
+        ("SubstitutedUndefined", "", "2"),
+        ("SubstitutedByItself", "Foo == 99\n", "Foo + 1"),
+    ] {
+        let root =
+            format!("EXTENDS Naturals\nVARIABLE x\n{own}INSTANCE M WITH Foo <- {given}\nV == T");
+        let value = if given == "2" { "2" } else { "100" };
+        assert_value(name, &root, &[around, instanced], value);
+    }
+}
+
+/// A step that a nested module takes from an instance around it is shown by its written name.
+#[test]
+fn an_action_from_around_a_nested_module_keeps_its_name() {
+    let actions = ("L", "EXTENDS Integers\nVARIABLE x\nStep == x' = x + 1");
+    let root = "EXTENDS Integers\nVARIABLE x\nINSTANCE L\n\
+                ---- MODULE Inside ----\nUp == x < 3 /\\ Step\n====\n\
+                O == INSTANCE Inside\nInit == x = 0\nNext == O!Up \\/ UNCHANGED x\nInv == x < 2";
+    let dir = write_modules("ActionName", root, &[actions]);
+    let (code, output) = check(&dir, "walker");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(12), "{output}");
+    assert!(output.contains("Step") && !output.contains('#'), "{output}");
+}
+
+/// Linking a chain of modules takes time in proportion to its length, not twice as long for
+/// each module.
+#[test]
+fn a_long_chain_around_a_nested_module_is_linked_in_time() {
+    let first = "INSTANCE L\n---- MODULE N ----\nW == Foo\n====\nK == INSTANCE N\nU == K!W";
+    let mut modules = vec![
+        ("L".to_string(), "Foo == 2".to_string()),
+        ("M0".to_string(), first.to_string()),
+    ];
+    modules.extend((1..30).map(|i| (format!("M{i}"), format!("EXTENDS M{}", i - 1))));
+    let others: Vec<(&str, &str)> = (modules.iter())
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let started = std::time::Instant::now();
+    assert_value("LongChain", "EXTENDS M29\nVARIABLE x\nV == U", &others, "2");
+    assert!(started.elapsed().as_secs() < 60);
+}
