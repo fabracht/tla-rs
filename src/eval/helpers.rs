@@ -9,14 +9,14 @@ use super::error::{EvalError, Result};
 use super::global_state::note_enumeration_refused;
 use super::infinite_sets::{
     Listing, apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
-    is_subset, listed, not_a_member_or_undecided, sets_equal, updated,
+    is_subset, listed, not_a_member_or_undecided, sets_equal,
 };
 use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(crate) fn apply_fn_value(fval: Value, key: Value) -> Result<Value> {
+pub(crate) fn apply_fn_value(fval: &Value, key: Value) -> Result<Value> {
     match fval {
         Value::Fn(fv) => fv.get(&key).cloned().ok_or_else(|| {
             EvalError::domain_error(format!("key {} not in function domain", format_value(&key)))
@@ -59,10 +59,10 @@ pub(crate) fn apply_fn_value(fval: Value, key: Value) -> Result<Value> {
                 })
             }
         }
-        Value::LazyFn(function) => apply(&function, key),
+        Value::LazyFn(function) => apply(function, key),
         other => Err(EvalError::TypeMismatch {
             expected: "Fn, Tuple or Record",
-            got: other,
+            got: other.clone(),
             context: Some("function application"),
             span: None,
         }),
@@ -102,8 +102,7 @@ pub(crate) fn value_in_function_set(
 ) -> Result<bool> {
     match val.as_function() {
         AsFunction::Listed(entries) => {
-            let val_domain = Arc::new(entries.keys().cloned().collect());
-            if !is_function_domain(&val_domain, domain_expr, env, defs)? {
+            if !is_function_domain(&entries, domain_expr, env, defs)? {
                 return Ok(false);
             }
             let codomain = operand(TestedSet::new(codomain_expr, env, defs))?;
@@ -123,14 +122,31 @@ pub(crate) fn value_in_function_set(
 
 /// Whether the domain `val_domain` of a function value is the set `expr`.
 fn is_function_domain(
-    val_domain: &Arc<BTreeSet<Value>>,
+    entries: &BTreeMap<Value, Value>,
     expr: &Expr,
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<bool> {
-    match operand(eval(expr, env, defs))? {
-        Value::Set(domain) => set_values_equal(val_domain, &domain),
-        domain => sets_equal(&Value::Set(val_domain.clone()), &domain),
+    let domain = operand(eval(expr, env, defs))?;
+    let is_scalar = |value: &Value| {
+        matches!(
+            value,
+            Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)
+        )
+    };
+    if let Value::Set(domain) = &domain
+        && domain.len() == entries.len()
+        && domain
+            .iter()
+            .zip(entries.keys())
+            .all(|(element, point)| is_scalar(element) && element == point)
+    {
+        return Ok(true);
+    }
+    let points = Arc::new(entries.keys().cloned().collect());
+    match domain {
+        Value::Set(domain) => set_values_equal(&points, &domain),
+        domain => sets_equal(&Value::Set(points), &domain),
     }
 }
 
@@ -914,6 +930,7 @@ fn in_let_set(
 ) -> Option<Result<bool>> {
     if super::ast_utils::parameterized_let_op(binding).is_some()
         || matches!(binding, Expr::FnDef(..))
+        || super::once::place_of(var, binding).is_some()
         || super::ast_utils::is_operator_reference(binding, env, defs)
     {
         return None;
@@ -1023,7 +1040,7 @@ pub(crate) fn every_element(set: &Value) -> Result<BTreeSet<Value>> {
 /// enumerated.
 pub(crate) fn function_map(value: &Value) -> Result<Option<BTreeMap<Value, Value>>> {
     match value.as_function() {
-        AsFunction::Listed(map) => Ok(Some(map)),
+        AsFunction::Listed(map) => Ok(Some(map.into_owned())),
         AsFunction::Unlisted(function) => Err(function_not_enumerable(function)),
         AsFunction::NotAFunction => Ok(None),
     }
@@ -1225,78 +1242,6 @@ fn tuple_index(len: usize, idx: i64) -> Result<usize> {
 
 fn tuple_element(t: &[Value], idx: i64) -> Result<&Value> {
     Ok(&t[tuple_index(t.len(), idx)?])
-}
-
-pub(crate) fn update_nested_value(base: &Value, keys: &[Value], val: Value) -> Result<Value> {
-    if keys.is_empty() {
-        return Ok(val);
-    }
-    match base {
-        Value::Fn(f) => {
-            let mut m = (**f).clone();
-            let inner = if keys.len() == 1 {
-                val
-            } else {
-                let prev = m.get(&keys[0]).ok_or_else(|| {
-                    EvalError::domain_error(format!(
-                        "key {} not in function domain",
-                        format_value(&keys[0])
-                    ))
-                })?;
-                update_nested_value(prev, &keys[1..], val)?
-            };
-            m.insert(keys[0].clone(), inner);
-            Ok(Value::func(m))
-        }
-        Value::Record(rec) => {
-            let Value::Str(field) = &keys[0] else {
-                return Err(EvalError::domain_error(format!(
-                    "expected string key for record field, got {}",
-                    format_value(&keys[0])
-                )));
-            };
-            let mut m = (**rec).clone();
-            let inner = if keys.len() == 1 {
-                val
-            } else {
-                let prev = m.get(field).ok_or_else(|| {
-                    EvalError::domain_error(format!("field '{}' not found in record", field))
-                })?;
-                update_nested_value(prev, &keys[1..], val)?
-            };
-            m.insert(field.clone(), inner);
-            Ok(Value::record(m))
-        }
-        Value::Tuple(t) => {
-            let Value::Int(idx) = &keys[0] else {
-                return Err(EvalError::domain_error(format!(
-                    "expected integer index for sequence, got {}",
-                    format_value(&keys[0])
-                )));
-            };
-            let mut v = (**t).clone();
-            let pos = tuple_index(v.len(), *idx)?;
-            v[pos] = if keys.len() == 1 {
-                val
-            } else {
-                update_nested_value(&v[pos], &keys[1..], val)?
-            };
-            Ok(Value::tuple(v))
-        }
-        Value::LazyFn(function) => {
-            let value = match keys.len() {
-                1 => val,
-                _ => update_nested_value(&apply(function, keys[0].clone())?, &keys[1..], val)?,
-            };
-            Ok(updated(function, keys[0].clone(), value))
-        }
-        _ => Err(EvalError::TypeMismatch {
-            expected: "Fn, Record or Tuple",
-            got: base.clone(),
-            context: Some("nested EXCEPT update"),
-            span: None,
-        }),
-    }
 }
 
 #[cfg(test)]

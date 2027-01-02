@@ -239,7 +239,7 @@ fn check_spec_keeps_its_depth_budget_where_the_cli_has_none() {
     match runner::check_spec(&input).outcome {
         CheckOutcome::LimitReached { limit, stats } => {
             assert!(matches!(limit, LimitKind::MaxDepth));
-            assert_eq!(stats.states_explored, 101);
+            assert_eq!(stats.states_explored, 100);
         }
         other => panic!("expected limit_reached, got {:?}", other),
     }
@@ -615,7 +615,7 @@ fn a_definition_that_fails_to_parse_is_a_warning_until_it_is_used() {
     let path = std::env::temp_dir().join("tla_mcp_bad_definition_spec.tla");
     std::fs::write(
         &path,
-        "---- MODULE BadDef ----\nVARIABLE x\nInit == x = 0\nNext == x' = BadOp\nBadOp == [a |-> ]\n====\n",
+        "---- MODULE BadDef ----\nVARIABLE x\nInit == x = 0\nBadOp == [a |-> ]\nNext == x' = BadOp\n====\n",
     )
     .unwrap();
     let validated = runner::validate_spec(&ValidateSpecInput {
@@ -654,7 +654,7 @@ fn a_definition_that_fails_to_parse_is_a_warning_until_it_is_used() {
     match checked.outcome {
         CheckOutcome::Error { error, .. } => assert!(
             error.message.contains(
-                "`BadOp` is defined, but its definition did not parse: line 5, column 17"
+                "`BadOp` is defined, but its definition did not parse: line 4, column 17"
             ),
             "{error:?}"
         ),

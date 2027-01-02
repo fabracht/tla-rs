@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod checker;
+mod conditions;
 pub mod config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod demo;
@@ -13,6 +14,7 @@ pub mod integer_set;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod interactive;
 pub mod intern;
+mod invariants;
 pub mod lazy_value;
 pub mod level;
 pub mod lexer;
@@ -28,11 +30,14 @@ pub mod modules;
 pub mod parser;
 mod primed_bindings;
 pub mod refinement;
+pub mod register_history;
 pub mod scc;
 pub mod scenario;
 mod scopes;
+mod shared_values;
 pub mod source;
 pub mod span;
+mod standard_operators;
 mod state_budget;
 pub mod stdlib;
 pub mod substitution;

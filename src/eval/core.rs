@@ -6,7 +6,7 @@ use super::combinatorics::{
 use super::compare::{
     domains_are_comparable, every_part_contained, lenient_membership, matches_tuple, operands_equal,
 };
-use super::constant_expressions::{constant_value, is_costly};
+use super::constant_expressions::{constant_value, keeps_its_value};
 use super::error::{EvalError, Result};
 use super::except::updated_at;
 use super::expansions::with_resolved_instance;
@@ -75,10 +75,52 @@ pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
 /// The value of `expr`. A comparison of two sets or functions that their parts did
 /// not decide, wherever the evaluation made it, is an error here.
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    match expr {
+        Expr::Lit(value) => return Ok(value.clone()),
+        Expr::Var(name) => {
+            if let Some(value) = env.get(name) {
+                return Ok(value.clone());
+            }
+        }
+        Expr::FnApp(..) | Expr::RecordAccess(..) => {
+            if let Some(value) = held_value(expr, env) {
+                return Ok(value.clone());
+            }
+        }
+        _ => {}
+    }
     let value = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || eval_inner(expr, env, defs));
     match crate::lazy_value::take_undecided() {
         Some(infinite) => Err(undecided("an equality", &infinite)),
         None => value,
+    }
+}
+
+/// The value of `expr` where `env` holds it: a literal, a bound name, or an entry such as `f[i]`
+/// or `f[g[i]].r` of a bound function. `None` when it has to be evaluated, or has no value.
+pub(crate) fn held_value<'e>(expr: &'e Expr, env: &'e Env) -> Option<&'e Value> {
+    match expr {
+        Expr::Lit(value) => Some(value),
+        Expr::Var(name) => env.get(name),
+        Expr::RecordAccess(record, field) => match held_value(record, env)? {
+            Value::Record(fields) => fields.get(field),
+            _ => None,
+        },
+        Expr::FnApp(function, argument) => {
+            let function = held_value(function, env)?;
+            match (function, held_value(argument, env)?) {
+                (Value::Tuple(items), Value::Int(index)) => {
+                    items.get(usize::try_from(*index).ok()?.checked_sub(1)?)
+                }
+                (Value::Record(fields), Value::Str(field)) => fields.get(field),
+                (
+                    Value::Fn(entries),
+                    key @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Model(_)),
+                ) => entries.get(key),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -198,8 +240,19 @@ fn primed_binding_read_by_enabled(
     defs: &Definitions,
 ) -> bool {
     super::global_state::enabled_in_run()
-        && super::ast_utils::contains_prime_syntactically(binding)
+        && has_prime(binding, defs)
         && super::ast_utils::enabled_reads(body, name, defs)
+}
+
+/// [`super::ast_utils::contains_prime_syntactically`] for a part of what `defs` are in scope
+/// of, looked for once when the run knows it.
+fn has_prime(expr: &Expr, defs: &Definitions) -> bool {
+    let search = || super::ast_utils::contains_prime_syntactically(expr);
+    !matches!(expr, Expr::Lit(_) | Expr::Var(_))
+        && match super::expansions::part_of(expr, defs) {
+            Some(part) => part.has_prime(search),
+            None => search(),
+        }
 }
 
 /// Whether an argument of a call of `body` must be substituted for its parameter
@@ -372,6 +425,11 @@ pub(crate) fn let_substituted<T>(
     defs: &Definitions,
     evaluate: impl FnOnce(&Expr, &mut Env, &Definitions) -> T,
 ) -> T {
+    if let Some(operator) = super::ast_utils::operator_primed_by_instance(name, binding, body, defs)
+    {
+        let body = Expr::Let(name.clone(), Box::new(operator), Box::new(body.clone()));
+        return evaluate(&body, env, defs);
+    }
     let subs = [(name.clone(), binding.clone())];
     let (body, read) = crate::substitution::called(body, &subs, &|_| false);
     let Some((name, binding)) = read.first() else {
@@ -442,7 +500,11 @@ fn eval_call<A: std::borrow::Borrow<Expr>>(
             Ok(value) => arg_vals.push((param.clone(), value)),
             Err(e) if super::ast_utils::contains_prime_ref(arg_expr, arg_defs) => {
                 if in_instance {
-                    return Err(e);
+                    if is_undefined_in_specification(&e) {
+                        return Err(e);
+                    }
+                    deferred.push((param.clone(), Deferred::Error(e)));
+                    continue;
                 }
                 let owned: Vec<Expr> = args.iter().map(|arg| arg.borrow().clone()).collect();
                 return eval_substituted(body, params, &owned, env, body_defs);
@@ -592,23 +654,18 @@ fn with_deferred_definitions(
 /// `None`, to raise the error now, for an undefined name other than a primed or
 /// state variable (SANY rejects it wherever it is), and for a primed or state
 /// variable without a value that the expression cannot wait for. A failing
-/// primed argument is substituted as before ([`eval_call`]).
+/// argument with a primed variable is substituted instead ([`eval_call`]), or its error is
+/// deferred when the operator is one of an instance, which has other names in scope.
 fn deferred_argument(
     error: &EvalError,
     expr: &Expr,
     env: &Env,
     defs: &Definitions,
 ) -> Option<Deferred> {
-    let state_vars = super::global_state::state_vars_in_scope();
-    let undefined_name = match error {
-        EvalError::UndefinedVar { name, .. } => Some(
-            !name.ends_with('\'') && !state_vars.as_ref().is_some_and(|vars| vars.contains(name)),
-        ),
-        _ => None,
-    };
-    if undefined_name == Some(true) {
+    if is_undefined_in_specification(error) {
         return None;
     }
+    let has_no_value_yet = matches!(error, EvalError::UndefinedVar { .. });
     let closed = closed_over(expr, env);
     let calls_definition = |node: &Expr| match node {
         Expr::Var(name) | Expr::FnCall(name, _) => {
@@ -622,10 +679,24 @@ fn deferred_argument(
     };
     let must_evaluate_here = super::ast_utils::expr_contains(expr, &Expr::OldValue)
         || super::ast_utils::refers_through_definitions(&closed, defs, &calls_definition);
-    match (must_evaluate_here, undefined_name) {
+    match (must_evaluate_here, has_no_value_yet) {
         (false, _) => Some(Deferred::Expression(closed)),
-        (true, None) => Some(Deferred::Error(error.clone())),
-        (true, Some(_)) => None,
+        (true, false) => Some(Deferred::Error(error.clone())),
+        (true, true) => None,
+    }
+}
+
+/// Whether `error` is about a name that is neither a state variable nor primed, which SANY
+/// rejects wherever it is.
+fn is_undefined_in_specification(error: &EvalError) -> bool {
+    match error {
+        EvalError::UndefinedVar { name, .. } => {
+            !name.ends_with('\'')
+                && !super::global_state::with_state_vars_in_scope(|vars| {
+                    vars.is_some_and(|vars| vars.contains(name))
+                })
+        }
+        _ => false,
     }
 }
 
@@ -645,23 +716,30 @@ fn closed_over(expr: &Expr, env: &Env) -> Expr {
 /// the state variables are known ([`super::global_state::with_state_vars`]), one
 /// that has no next-state value yet is unbound while the body is evaluated, so
 /// reading it fails, as in TLC; otherwise the state variables are taken to be the
-/// names the environment holds a next-state value for.
+/// names the environment holds a next-state value for. An operator that reads no state
+/// variable has its value before any of them has a next-state value.
 fn in_next_state(
     name: &dyn std::fmt::Display,
     env: &mut Env,
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
-    let vars = super::global_state::state_vars_in_scope().unwrap_or_else(|| {
+    let known = super::global_state::state_vars_in_scope();
+    let are_known = known.is_some();
+    let vars = known.unwrap_or_else(|| {
         env.keys()
             .filter_map(|key| key.strip_suffix('\'').map(crate::intern::intern))
             .filter(|base| env.contains_key(base))
             .collect()
     });
     let primed: Vec<Arc<str>> = vars.iter().map(|v| crate::intern::primed_name(v)).collect();
-    if !primed.iter().any(|p| env.contains_key(p)) {
-        return Err(EvalError::domain_error(format!(
+    let has_next_state = primed.iter().any(|p| env.contains_key(p));
+    let no_next_state = || {
+        EvalError::domain_error(format!(
             "cannot evaluate `{name}'`: no next-state values are in scope"
-        )));
+        ))
+    };
+    if !has_next_state && !are_known {
+        return Err(no_next_state());
     }
     let saved: Vec<(Arc<str>, Option<Value>)> = vars
         .iter()
@@ -681,7 +759,9 @@ fn in_next_state(
             }
         }
     }
-    let result = super::recursive::without_active_functions(|| evaluate(env));
+    let result = super::global_state::at_next_level(|| {
+        super::recursive::without_active_functions(|| evaluate(env))
+    });
     super::global_state::leave_next_state();
     for (key, value) in saved {
         match value {
@@ -696,6 +776,8 @@ fn in_next_state(
     result.map_err(|error| {
         if unassigned.is_empty() {
             error
+        } else if !has_next_state {
+            no_next_state()
         } else {
             EvalError::domain_error(format!(
                 "cannot evaluate `{name}'`: {} has no next-state value here ({error})",
@@ -709,7 +791,7 @@ fn in_next_state(
 /// every node evaluated.
 #[inline]
 fn eval_inner(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    if is_costly(expr) {
+    if keeps_its_value(expr) {
         return eval_costly(expr, env, defs);
     }
     eval_node(expr, env, defs)
@@ -1147,6 +1229,10 @@ pub(super) fn eval_node(expr: &Expr, env: &mut Env, defs: &Definitions) -> Resul
         Expr::LabeledAction(_label, action) => eval(action, env, defs),
 
         Expr::ReplacedConstant(name, definition) => replaced_value(name, definition, env, defs),
+
+        Expr::RandomConstant(name, instance, body) => {
+            super::random_constants::value(expr, (name, instance, body), env, defs)
+        }
     }
 }
 
@@ -1158,7 +1244,9 @@ fn replaced_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    within_replacement(name, definition, || eval(definition, env, defs))
+    within_replacement(name, definition, || {
+        super::global_state::at_level_of_constants(|| eval(definition, env, defs))
+    })
 }
 
 fn var_value(name: &Arc<str>, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -1244,6 +1332,11 @@ fn equiv_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<
 /// `l = r`. A primed variable `l` without a next-state value is an assignment TLC
 /// evaluates `r` for first, so an error in `r` is reported ahead of it.
 fn eq_value(l: &Expr, r: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Some(left) = held_value(l, env)
+        && let Some(right) = held_value(r, env)
+    {
+        return Ok(Value::Bool(operands_equal(left, right)?));
+    }
     let lv = match (eval(l, env, defs), l) {
         (Ok(value), _) => value,
         (Err(error), Expr::Prime(_)) => {
@@ -1429,10 +1522,24 @@ fn set_enum_value(elems: &[Expr], env: &mut Env, defs: &Definitions) -> Result<V
 }
 
 fn set_range_value(lo: &Expr, hi: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let l = eval_int(lo, env, defs)?;
-    let h = eval_int(hi, env, defs)?;
-    let set: BTreeSet<Value> = (l..=h).map(Value::Int).collect();
+    let (low, high) = (eval_int(lo, env, defs)?, eval_int(hi, env, defs)?);
+    let size = interval_size(low, high);
+    if size > MAX_INTERVAL_SIZE {
+        return Err(EvalError::domain_error(format!(
+            "the set {low}..{high} has {size} elements, more than the {MAX_INTERVAL_SIZE} that \
+             can be listed"
+        )));
+    }
+    let set: BTreeSet<Value> = (low..=high).map(Value::Int).collect();
     Ok(Value::set(set))
+}
+
+/// The most elements of an interval that is listed, as many as the largest one of TLC's
+/// integers from 1 has.
+const MAX_INTERVAL_SIZE: i128 = i32::MAX as i128;
+
+fn interval_size(low: i64, high: i64) -> i128 {
+    (i128::from(high) - i128::from(low) + 1).max(0)
 }
 
 fn set_filter_value(
@@ -1659,6 +1766,16 @@ fn powerset_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> 
 }
 
 fn cardinality_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    if let Expr::SetRange(lo, hi) = e {
+        let (low, high) = (eval_int(lo, env, defs)?, eval_int(hi, env, defs)?);
+        return i64::try_from(interval_size(low, high))
+            .map(Value::Int)
+            .map_err(|_| {
+                EvalError::domain_error(format!(
+                    "the number of elements of {low}..{high} is not a 64-bit integer"
+                ))
+            });
+    }
     infinite_sets::cardinality(&eval(e, env, defs)?)
 }
 
@@ -1820,9 +1937,17 @@ fn fn_app_value(f: &Expr, arg: &Expr, env: &mut Env, defs: &Definitions) -> Resu
     if let Some(result) = apply_function_definition_at(f, Argument::Expr(arg), env, defs) {
         return result;
     }
+    if let Expr::Var(name) = f
+        && env.contains_key(name)
+    {
+        let av = eval(arg, env, defs)?;
+        if let Some(function) = env.get(name) {
+            return apply_fn_value(function, av);
+        }
+    }
     let fval = eval(f, env, defs)?;
     let av = eval(arg, env, defs)?;
-    apply_fn_value(fval, av)
+    apply_fn_value(&fval, av)
 }
 
 fn fn_def_value(
@@ -1846,8 +1971,9 @@ fn fn_call_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    let is_native = || !defs.contains_key(name);
     match name.as_ref() {
-        "BitAnd" => {
+        "BitAnd" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitAnd expects 2 args, got {}",
@@ -1858,7 +1984,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a & b));
         }
-        "BitOr" => {
+        "BitOr" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitOr expects 2 args, got {}",
@@ -1869,7 +1995,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a | b));
         }
-        "BitXor" => {
+        "BitXor" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "BitXor expects 2 args, got {}",
@@ -1880,7 +2006,7 @@ fn fn_call_value(
             let b = eval_int(&args[1], env, defs)?;
             return Ok(Value::Int(a ^ b));
         }
-        "BitNot" => {
+        "BitNot" if is_native() => {
             if args.len() != 1 {
                 return Err(EvalError::domain_error(format!(
                     "BitNot expects 1 arg, got {}",
@@ -1890,7 +2016,7 @@ fn fn_call_value(
             let a = eval_int(&args[0], env, defs)?;
             return Ok(Value::Int(!a));
         }
-        "ShiftLeft" | "LeftShift" => {
+        "ShiftLeft" | "LeftShift" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "{} expects 2 args, got {}",
@@ -1908,7 +2034,7 @@ fn fn_call_value(
             }
             return Ok(Value::Int(a << b));
         }
-        "ShiftRight" | "RightShift" => {
+        "ShiftRight" | "RightShift" if is_native() => {
             if args.len() != 2 {
                 return Err(EvalError::domain_error(format!(
                     "{} expects 2 args, got {}",
@@ -1945,10 +2071,37 @@ fn fn_call_value(
         {
             return eval_substituted(body, params, args, env, defs);
         }
+        if args.iter().any(|arg| super::once::is_awaited(arg, env))
+            && !(params.iter()).any(|param| crate::substitution::is_read_by_instance(param, body))
+        {
+            return eval_awaited(body, params, args, env, defs);
+        }
         eval_call(body, params, args, env, defs, defs, false)
     } else {
         Err(EvalError::undefined_var_with_env(name.clone(), env, defs))
     }
+}
+
+/// The value of a call with an argument that uses one without a value yet
+/// ([`super::once::is_awaited`]): `body` gets it as it is written, evaluated once if it is used at
+/// all, and the values of the others.
+fn eval_awaited(
+    body: &Expr,
+    params: &[Arc<str>],
+    args: &[Expr],
+    env: &mut Env,
+    defs: &Definitions,
+) -> Result<Value> {
+    let args = std::borrow::Cow::Borrowed(args);
+    let (args, _places) = super::once::evaluated_once(params, body, args, env, (defs, defs));
+    let (awaited, others): (Vec<_>, Vec<_>) = params
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .partition(|(_, arg)| super::once::is_awaited(arg, env));
+    let body = Arc::new(crate::substitution::substitute_expr(body, &awaited));
+    let (params, args): (Vec<_>, Vec<_>) = others.into_iter().unzip();
+    eval_call(&body, &params, &args, env, defs, defs, false)
 }
 
 fn fn_merge_value(left: &Expr, right: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
@@ -2110,9 +2263,12 @@ pub(crate) fn written_domain<'a>(
 ) -> Option<(Option<&'a Arc<str>>, &'a Expr)> {
     match f {
         Expr::FnDef(_, domain, _) => Some((None, domain)),
-        Expr::Var(name) if !env.contains_key(name) => {
-            function_definition(name, defs).map(|definition| (Some(name), definition.domain))
-        }
+        Expr::RandomConstant(..) => super::random_constants::written_domain(f, defs)
+            .map(|(name, domain)| (Some(name), domain)),
+        Expr::Var(name) if !env.contains_key(name) => match function_definition(name, defs) {
+            Some(definition) => Some((Some(name), definition.domain)),
+            None => written_domain(random_function(name, defs)?, env, defs),
+        },
         _ => None,
     }
 }
@@ -2184,7 +2340,7 @@ fn record_access_value(
 ) -> Result<Value> {
     let record = eval(rec, env, defs)?;
     if let Value::LazyFn(_) = record {
-        return apply_fn_value(record, Value::Str(field.clone()));
+        return apply_fn_value(&record, Value::Str(field.clone()));
     }
     as_record(record)?
         .get(field)
@@ -2207,7 +2363,7 @@ fn tuple_access_value(tup: &Expr, idx: usize, env: &mut Env, defs: &Definitions)
     }
     let v = eval(tup, env, defs)?;
     match v {
-        Value::LazyFn(_) => apply_fn_value(v, Value::Int((idx + 1) as i64)),
+        Value::LazyFn(_) => apply_fn_value(&v, Value::Int((idx + 1) as i64)),
         Value::Tuple(tv) => tv.get(idx).cloned().ok_or_else(|| {
             EvalError::domain_error(format!(
                 "sequence index {} out of bounds (sequence has {} elements)",
@@ -2454,13 +2610,15 @@ fn t_l_c_to_string_value(val: &Expr, env: &mut Env, defs: &Definitions) -> Resul
 }
 
 fn random_element_value(set_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    note_effect();
     let set = eval_set(set_expr, env, defs)?;
     if set.is_empty() {
         return Err(EvalError::domain_error("RandomElement of empty set"));
     }
     let elements: Vec<_> = set.into_iter().collect();
-    let idx = RNG.with(|rng| rng.borrow_mut().usize(..elements.len()));
+    let idx = super::random_constants::choice(elements.len()).unwrap_or_else(|| {
+        note_effect();
+        RNG.with(|rng| rng.borrow_mut().usize(..elements.len()))
+    });
     elements
         .into_iter()
         .nth(idx)
@@ -2496,7 +2654,7 @@ fn t_l_c_get_value(idx_expr: &Expr, env: &mut Env, defs: &Definitions) -> Result
                 "level" => Ok(Value::Int(stats.level)),
                 "diameter" => Ok(Value::Int(stats.diameter)),
                 "queue" => Ok(Value::Int(stats.queue)),
-                "duration" => Ok(Value::Int(stats.duration)),
+                "duration" => Ok(Value::Int(stats.duration.seconds())),
                 "generated" => Ok(Value::Int(stats.generated)),
                 other => Err(EvalError::domain_error(format!(
                     "TLCGet: unknown key \"{}\"",
@@ -2590,6 +2748,9 @@ fn let_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
+    if let Some(place) = super::once::place_of(var, binding) {
+        return super::once::value_in(place, env, |env| eval(body, env, defs));
+    }
     if let Some((params, op_body)) = super::ast_utils::parameterized_let_op(binding) {
         let mut local_defs = defs.clone();
         local_defs.insert(var.clone(), (params, Arc::new(op_body.clone())));
@@ -2618,6 +2779,7 @@ fn let_value(
         if super::ast_utils::is_operator_reference(binding, env, defs)
             || primed_binding_read_by_enabled(var, binding, body, defs)
             || super::ast_utils::let_reaches_primed(var, binding, body, defs)
+            || super::once::is_awaited(binding, env)
         {
             return eval_let_substituted(var, binding, body, env, defs);
         }
@@ -2710,8 +2872,7 @@ fn diamond_action_value(
 }
 
 fn enabled_op_value(action: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
-    let vars = enabled_state_vars()?;
-    let current = current_state(&vars, env, defs)?;
+    let (vars, current) = EnabledState::of(enabled_state_vars()?, env).into_parts();
     action_enabled(action, &current, &vars, env, defs)
 }
 
@@ -2728,17 +2889,49 @@ fn enabled_state_vars() -> Result<Vec<Arc<str>>> {
     Ok(vars)
 }
 
-/// The values `env` gives `vars`.
-fn current_state(vars: &[Arc<str>], env: &Env, defs: &Definitions) -> Result<crate::ast::State> {
-    let values = vars
-        .iter()
-        .map(|var| {
-            env.get(var)
-                .cloned()
-                .ok_or_else(|| EvalError::undefined_var_with_env(var.clone(), env, defs))
-        })
-        .collect::<Result<Vec<Value>>>()?;
-    Ok(crate::ast::State { values })
+/// The state variables an `ENABLED` is about.
+struct EnabledState {
+    /// Those with a value, in the order of the values of `current`.
+    vars: Vec<Arc<str>>,
+    current: crate::ast::State,
+    /// The others, which the action can assign but not read: a variable has no value in the next
+    /// state of an action that says nothing about it, when a primed expression has the `ENABLED`.
+    without_value: Vec<Arc<str>>,
+}
+
+impl EnabledState {
+    fn of(state_vars: Vec<Arc<str>>, env: &Env) -> Self {
+        let (vars, without_value): (Vec<_>, Vec<_>) = state_vars
+            .into_iter()
+            .partition(|var| env.get(var).is_some());
+        let values = vars.iter().filter_map(|var| env.get(var).cloned());
+        let current = crate::ast::State {
+            values: values.collect(),
+        };
+        Self {
+            vars,
+            current,
+            without_value,
+        }
+    }
+
+    /// Gives `name` the value `value`.
+    fn bind(&mut self, name: &Arc<str>, value: Value) {
+        match self.vars.iter().position(|var| var == name) {
+            Some(index) => self.current.values[index] = value,
+            None => {
+                self.without_value.retain(|var| var != name);
+                self.vars.push(name.clone());
+                self.current.values.push(value);
+            }
+        }
+    }
+
+    /// The state, and all the variables, first those with a value.
+    fn into_parts(self) -> (Vec<Arc<str>>, crate::ast::State) {
+        let vars = self.vars.into_iter().chain(self.without_value).collect();
+        (vars, self.current)
+    }
 }
 
 fn action_enabled(
@@ -2768,19 +2961,12 @@ fn instance_enabled_value(
     env: &mut Env,
     defs: &Definitions,
 ) -> Result<Value> {
-    let state_vars = enabled_state_vars()?;
-    let mut current = current_state(&state_vars, env, defs)?;
-    let mut vars = state_vars;
+    let mut state = EnabledState::of(enabled_state_vars()?, env);
     for (name, value) in bindings {
         let value = eval(value, env, defs)?;
-        match vars.iter().position(|var| var == name) {
-            Some(index) => current.values[index] = value,
-            None => {
-                current.values.push(value);
-                vars.push(name.clone());
-            }
-        }
+        state.bind(name, value);
     }
+    let (vars, current) = state.into_parts();
     super::global_state::with_state_vars(&vars, || {
         action_enabled(action, &current, &vars, env, defs)
     })
@@ -2814,9 +3000,29 @@ fn is_rigid_function(definition: &FunctionDefinition, defs: &Definitions) -> boo
 
 /// The function definition an application `f[k]` applies, and where.
 enum FunctionTarget<'a> {
+    Random(&'a Expr),
     Current(Option<&'a Arc<str>>, FunctionDefinition<'a>),
     Next(&'a Arc<str>, FunctionDefinition<'a>),
-    Instance(&'a Arc<str>, Arc<str>, Definitions),
+    Instance(Arc<str>, Definitions),
+}
+
+/// The random constant that is a function and that `name` stands for in `defs`.
+fn random_function<'a>(name: &Arc<str>, defs: &'a Definitions) -> Option<&'a Expr> {
+    defs.get(name)
+        .filter(|(params, _)| params.is_empty())
+        .map(|(_, body)| body.as_ref())
+        .filter(|body| super::random_constants::is_function(body, defs))
+}
+
+fn is_function(name: &Arc<str>, defs: &Definitions) -> bool {
+    function_definition(name, defs).is_some() || random_function(name, defs).is_some()
+}
+
+fn apply_random(constant: &Expr, key: Value, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    match super::random_constants::applied(constant, key.clone(), env, defs) {
+        Some(value) => value,
+        None => apply_fn_value(&eval(constant, env, defs)?, key),
+    }
 }
 
 /// `f[arg]` when `f` is a function definition, `f[x \in S] == e`, its primed
@@ -2829,6 +3035,18 @@ fn apply_function_definition_at(
     defs: &Definitions,
 ) -> Option<Result<Value>> {
     let target = match f {
+        Expr::RandomConstant(..) if super::random_constants::is_function(f, defs) => {
+            FunctionTarget::Random(f)
+        }
+        Expr::RandomConstant(_, _, body) if super::uses_search_data(body, defs) => {
+            FunctionTarget::Current(None, FunctionDefinition::of(body)?)
+        }
+        Expr::Var(name)
+            if !env.contains_key(name)
+                && let Some(constant) = random_function(name, defs) =>
+        {
+            FunctionTarget::Random(constant)
+        }
         Expr::Var(name) if !env.contains_key(name) => {
             FunctionTarget::Current(Some(name), function_definition(name, defs)?)
         }
@@ -2845,7 +3063,7 @@ fn apply_function_definition_at(
         Expr::FnDef(..) => FunctionTarget::Current(None, FunctionDefinition::of(f)?),
         Expr::QualifiedCall(instance, op, args) if args.is_empty() => {
             match instance_definitions(instance, op, env, defs)? {
-                Ok((key, instance_defs)) => FunctionTarget::Instance(op, key, instance_defs),
+                Ok((key, instance_defs)) => FunctionTarget::Instance(key, instance_defs),
                 Err(error) => return Some(Err(error)),
             }
         }
@@ -2856,6 +3074,7 @@ fn apply_function_definition_at(
         Err(error) => return Some(Err(error)),
     };
     Some(match target {
+        FunctionTarget::Random(constant) => apply_random(constant, key, env, defs),
         FunctionTarget::Current(name, definition) => {
             apply_function(name, &definition, key, env, defs)
         }
@@ -2864,12 +3083,16 @@ fn apply_function_definition_at(
                 apply_function_anew(Some(name), &definition, key, env, defs)
             })
         }
-        FunctionTarget::Instance(op, scoped, instance_defs) => {
+        FunctionTarget::Instance(scoped, instance_defs) => {
+            if let Some(constant) = random_function(&scoped, &instance_defs) {
+                return Some(apply_random(constant, key, env, &instance_defs));
+            }
             match function_definition(&scoped, &instance_defs) {
                 Some(definition) => {
                     apply_function(Some(&scoped), &definition, key, env, &instance_defs)
                 }
-                None => Err(EvalError::domain_error(format!("`{op}` is not a function"))),
+                None => eval(&Expr::Var(scoped), env, &instance_defs)
+                    .and_then(|function| apply_fn_value(&function, key)),
             }
         }
     })
@@ -2889,17 +3112,15 @@ fn instance_definitions(
         Expr::Var(name) => RESOLVED_INSTANCES.with(|instances| {
             let instances = instances.borrow();
             let instance_defs = instances.get(name)?;
-            function_definition(op, instance_defs)?;
+            is_function(op, instance_defs).then_some(())?;
             Some((name, instance_defs.clone()))
         })?,
         Expr::FnCall(name, args) => {
             let parameterized = PARAMETERIZED_INSTANCES.with(|instances| {
                 let instances = instances.borrow();
                 let parameterized = instances.get(name)?;
-                function_definition(
-                    &crate::ast::instance_key(name, op),
-                    &parameterized.module_defs,
-                )?;
+                let key = crate::ast::instance_key(name, op);
+                is_function(&key, &parameterized.module_defs).then_some(())?;
                 Some(parameterized.clone())
             })?;
             if parameterized.params.len() != args.len() {

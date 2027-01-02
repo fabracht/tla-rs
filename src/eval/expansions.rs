@@ -1,4 +1,5 @@
-//! What the walker works out about the parts of an action, kept for one model-checking run.
+//! What the walker and the evaluator work out about the parts of an action, an invariant or a
+//! property, kept for one model-checking run.
 //!
 //! Walking `Next` replaces the parameters of each operator it calls by the arguments, the
 //! names of each `LET` by their definitions, and asks of every part whether it primes a
@@ -8,8 +9,8 @@
 //! Parts are identified by address, as in [`super::constant_expressions`]: those the run
 //! starts with, which it borrows, and those made for it, which are kept here until it ends.
 //! No other expression can have the address of one, and an expression that is made anew for a
-//! state is not known here. What is made is limited to [`KEPT_NODES`]; beyond it the walker
-//! works as it does without this.
+//! state is not known here. What is made is limited to [`KEPT_NODES`], and the copies of
+//! properties to [`COPIED_NODES`]; beyond them the walker works as it does without this.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,23 @@ use crate::ast::Expr;
 /// How many nodes the expressions made for a run may have together, a definition in a scope
 /// counted as one.
 const KEPT_NODES: usize = 1 << 20;
+
+/// How many more nodes the copies of properties, one for each element they are quantified over,
+/// may have together with what is made from them. They have their own limit so that they leave
+/// the room of `Next` to it.
+const COPIED_NODES: usize = KEPT_NODES / 4;
+
+/// Where an expression that lives as long as the run comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// The spec has it as it is.
+    Written,
+    /// The walker made it from a part of the spec.
+    Walked,
+    /// It is a copy of a property for one element, or made from one. There can be thousands, so
+    /// the values of its constant expressions are not kept.
+    Copied,
+}
 
 /// A disjunct and the action its successors are attributed to.
 pub(super) struct NamedDisjunct {
@@ -44,17 +62,29 @@ pub(super) enum Expansion {
 }
 
 /// What is known of a part of an action in the scope of some definitions.
-#[derive(Default)]
 pub(super) struct Part {
-    /// Whether the part was made for the run and is not written so in the spec.
-    is_made: bool,
+    origin: Origin,
     primes: Cell<Option<bool>>,
+    has_prime: Cell<Option<bool>>,
     reaches_primed: RefCell<Vec<(Arc<str>, bool)>>,
     expansion: OnceCell<Option<Expansion>>,
     mentioned: RefCell<Vec<(Arc<str>, bool)>>,
+    read_variables: OnceCell<Vec<Arc<str>>>,
 }
 
 impl Part {
+    fn new(origin: Origin) -> Self {
+        Self {
+            origin,
+            primes: Cell::default(),
+            has_prime: Cell::default(),
+            reaches_primed: RefCell::default(),
+            expansion: OnceCell::new(),
+            mentioned: RefCell::default(),
+            read_variables: OnceCell::new(),
+        }
+    }
+
     /// Whether the part primes a variable, which `search` tells the first time.
     pub(super) fn primes(&self, search: impl FnOnce() -> bool) -> bool {
         let primes = self.primes.get().unwrap_or_else(search);
@@ -62,10 +92,23 @@ impl Part {
         primes
     }
 
+    /// Whether a prime is written in the part or in an operator of an instance that it calls,
+    /// which `search` tells the first time.
+    pub(super) fn has_prime(&self, search: impl FnOnce() -> bool) -> bool {
+        let has_prime = self.has_prime.get().unwrap_or_else(search);
+        self.has_prime.set(Some(has_prime));
+        has_prime
+    }
+
     /// Whether `name`, bound around the part, reaches what a step may prime in it, which
     /// `search` tells the first time.
     pub(super) fn reaches_primed(&self, name: &Arc<str>, search: impl FnOnce() -> bool) -> bool {
         answer_for(&self.reaches_primed, name, search)
+    }
+
+    /// The variables the part reads, which `search` finds the first time.
+    pub(super) fn read_variables(&self, search: impl FnOnce() -> Vec<Arc<str>>) -> &[Arc<str>] {
+        self.read_variables.get_or_init(search)
     }
 
     /// Whether one of `args`, the arguments of the call the part is, mentions `name`.
@@ -81,7 +124,7 @@ impl Part {
         &self,
         expand: impl FnOnce() -> Option<Expansion>,
     ) -> Option<Expansion> {
-        let keep = |expansion: &Expansion| keep(expansion, self.is_made);
+        let keep = |expansion: &Expansion| keep(expansion, self.origin);
         self.expansion.get_or_init(|| expand().filter(keep)).clone()
     }
 }
@@ -105,8 +148,8 @@ fn answer_for(
 
 type Addresses = HashSet<usize, BuildHasherDefault<AddressHasher>>;
 
-/// Whether each node of the run was made for it, by address.
-pub(super) type Nodes = HashMap<usize, bool, BuildHasherDefault<AddressHasher>>;
+/// Where each node of the run comes from, by address.
+pub(super) type Nodes = HashMap<usize, Origin, BuildHasherDefault<AddressHasher>>;
 
 struct Kept {
     nodes: Nodes,
@@ -117,6 +160,7 @@ struct Kept {
     /// instance.
     with_instances: HashMap<(usize, Arc<str>), Rc<Definitions>, BuildHasherDefault<AddressHasher>>,
     room: usize,
+    room_for_copies: usize,
 }
 
 thread_local! {
@@ -138,6 +182,7 @@ impl Expansions {
             made: Vec::new(),
             with_instances: HashMap::default(),
             room: KEPT_NODES,
+            room_for_copies: COPIED_NODES,
         };
         Self {
             enclosing: KEPT.replace(Some(kept)),
@@ -165,14 +210,11 @@ pub(super) fn part_of(node: &Expr, defs: &Definitions) -> Option<Rc<Part>> {
         if let Some(part) = kept.parts.get(&key) {
             return Some(part.clone());
         }
-        let is_made = *kept.nodes.get(&key.0)?;
+        let origin = *kept.nodes.get(&key.0)?;
         if !kept.definitions.contains(&key.1) {
             return None;
         }
-        let part = Rc::new(Part {
-            is_made,
-            ..Part::default()
-        });
+        let part = Rc::new(Part::new(origin));
         kept.parts.insert(key, part.clone());
         Some(part)
     })
@@ -203,24 +245,44 @@ pub(super) fn with_resolved_instance(
     })
 }
 
-/// Keeps `expansion`, of a part that `is_made` or is written in the spec, until the run ends
-/// and makes its expressions known; whether there was room for it.
-fn keep(expansion: &Expansion, is_made: bool) -> bool {
-    let nodes = RefCell::new(Vec::new());
-    let note = |&(expr, is_made): &(&Expr, bool)| {
-        visit_subexpressions(expr, &|part| {
-            nodes.borrow_mut().push((address(part), is_made));
-            nodes.borrow().len() > KEPT_NODES
-        });
+/// `expr`, made to be evaluated many times in the run in progress, which keeps it until it
+/// ends and knows its parts when there is room for them.
+pub(crate) fn kept_for_run(expr: Expr, origin: Origin) -> Rc<Expr> {
+    let kept = Rc::new(expr);
+    keep_expressions(&Expansion::Body(kept.clone()), &[(&kept, origin)], origin);
+    kept
+}
+
+/// Keeps `expansion`, of a part that comes from `origin`, until the run ends and makes its
+/// expressions known; whether there was room for it.
+fn keep(expansion: &Expansion, origin: Origin) -> bool {
+    let made = match origin {
+        Origin::Copied => Origin::Copied,
+        Origin::Written | Origin::Walked => Origin::Walked,
     };
-    let expressions: Vec<(&Expr, bool)> = match expansion {
-        Expansion::Body(body) => vec![(body, true)],
-        Expansion::Conjuncts(conjuncts) => conjuncts.iter().map(|part| (part, true)).collect(),
+    let expressions: Vec<(&Expr, Origin)> = match expansion {
+        Expansion::Body(body) => vec![(body, made)],
+        Expansion::Conjuncts(conjuncts) => conjuncts.iter().map(|part| (part, made)).collect(),
         Expansion::Disjuncts(disjuncts) => disjuncts
             .iter()
-            .map(|named| (&named.disjunct, is_made || !named.is_as_written))
+            .map(|named| {
+                let origin = if named.is_as_written { origin } else { made };
+                (&named.disjunct, origin)
+            })
             .collect(),
         Expansion::Scope(_) => Vec::new(),
+    };
+    keep_expressions(expansion, &expressions, made)
+}
+
+/// Keeps `expansion`, which has `expressions`, in the room of what is `made`.
+fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made: Origin) -> bool {
+    let nodes = RefCell::new(Vec::new());
+    let note = |&(expr, origin): &(&Expr, Origin)| {
+        visit_subexpressions(expr, &|part| {
+            nodes.borrow_mut().push((address(part), origin));
+            nodes.borrow().len() > KEPT_NODES
+        });
     };
     expressions.iter().for_each(note);
     let nodes = nodes.into_inner();
@@ -232,10 +294,14 @@ fn keep(expansion: &Expansion, is_made: bool) -> bool {
         let Some(kept) = kept.as_mut() else {
             return false;
         };
-        let Some(room) = kept.room.checked_sub(size + 1) else {
+        let room = match made {
+            Origin::Copied => &mut kept.room_for_copies,
+            Origin::Written | Origin::Walked => &mut kept.room,
+        };
+        let Some(left) = room.checked_sub(size + 1) else {
             return false;
         };
-        kept.room = room;
+        *room = left;
         kept.nodes.extend(nodes);
         if let Expansion::Scope(definitions) = expansion {
             kept.definitions.insert(Rc::as_ptr(definitions) as usize);
@@ -244,13 +310,18 @@ fn keep(expansion: &Expansion, is_made: bool) -> bool {
         true
     });
     if is_kept {
-        know_expressions(expressions);
+        let keep_values = expressions
+            .iter()
+            .filter(|(_, origin)| *origin != Origin::Copied);
+        know_expressions(keep_values.copied());
     }
     is_kept
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::ast::Value;
+
     use super::super::constant_expressions::keep_constant_expressions;
     use super::*;
 
@@ -298,11 +369,14 @@ mod tests {
         let part = |expr: &Expr| part_of(expr, &defs).unwrap();
         let of_spec = disjuncts(&part(&next));
         let made = |disjuncts: &[NamedDisjunct]| {
-            let parts = disjuncts.iter().map(|named| part(&named.disjunct).is_made);
+            let parts = disjuncts.iter().map(|named| part(&named.disjunct).origin);
             parts.collect::<Vec<_>>()
         };
-        assert_eq!(made(&of_spec), [false, true]);
-        assert_eq!(made(&disjuncts(&part(&of_spec[1].disjunct))), [true, true]);
+        assert_eq!(made(&of_spec), [Origin::Written, Origin::Walked]);
+        assert_eq!(
+            made(&disjuncts(&part(&of_spec[1].disjunct))),
+            [Origin::Walked; 2]
+        );
     }
 
     #[test]
@@ -331,6 +405,36 @@ mod tests {
         assert!(part_of(&next, &defs).unwrap().primes(|| true));
         assert!(!part_of(&next, &merged).unwrap().primes(|| false));
         assert!(part_of(&next, &defs).unwrap().primes(|| false));
+    }
+
+    #[test]
+    fn what_is_kept_for_a_run_is_known_until_it_ends() {
+        let defs = Definitions::new();
+        let run = keep_constant_expressions([], &defs);
+        let kept = kept_for_run(Expr::Not(Box::new(Expr::Var("x".into()))), Origin::Written);
+        let Expr::Not(inner) = kept.as_ref() else {
+            panic!("{kept:?}");
+        };
+        assert!(part_of(&kept, &defs).unwrap().has_prime(|| true));
+        assert!(part_of(&kept, &defs).unwrap().has_prime(|| false));
+        assert!(!part_of(inner, &defs).unwrap().has_prime(|| false));
+        drop(run);
+        assert!(part_of(&kept, &defs).is_none());
+    }
+
+    #[test]
+    fn copies_of_a_property_leave_the_room_of_next_to_it() {
+        let (next, defs) = (Expr::Var("Next".into()), Definitions::new());
+        let _run = keep_constant_expressions([&next], &defs);
+        let numbers = |many| Expr::TupleLit(vec![Expr::Lit(Value::Int(1)); many]);
+        let too_long = kept_for_run(numbers(COPIED_NODES), Origin::Copied);
+        assert!(part_of(&too_long, &defs).is_none());
+        let long = kept_for_run(numbers(COPIED_NODES - 4), Origin::Copied);
+        let of_copy = part_of(&long, &defs).unwrap();
+        assert!(body_of(&of_copy, "x").is_none());
+        let room = KEPT.with_borrow(|kept| kept.as_ref().unwrap().room);
+        assert_eq!(room, KEPT_NODES);
+        assert!(body_of(&part_of(&next, &defs).unwrap(), "x").is_some());
     }
 
     #[test]

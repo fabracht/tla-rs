@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::ast::{
     CommunityOperator, Expr, FairnessConstraint, InstanceDecl, LivenessProperty, NestedScope,
-    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, infix_key, infix_symbol,
-    name_shown,
+    Selection, Spec, TlcExtOperator, UnparsedDefinition, WrittenConjunct, around_key, infix_key,
+    infix_symbol, name_shown,
 };
 use crate::lexer::{NestedModuleBound, Token};
 use crate::span::{Span, Spanned};
@@ -91,6 +91,19 @@ impl Parser {
         Ok(())
     }
 
+    /// The `MODULE` in the header of the nested module that opens at the next bound.
+    fn next_module_header(&self) -> Span {
+        let after = match self.nested_module_bounds.get(self.passed_module_bounds) {
+            Some(NestedModuleBound::Open(_, after)) => *after as usize,
+            _ => return self.current_span(),
+        };
+        let keyword = "MODULE";
+        let before = self.source.text().get(..after).unwrap_or_default();
+        before.rfind(keyword).map_or(self.current_span(), |start| {
+            Span::new(start as u32, (start + keyword.len()) as u32)
+        })
+    }
+
     /// Parses the module `name` that opens at the next bound, seeing what is
     /// declared before it, and leaves out of this module what it declares.
     fn parse_nested_module(&mut self, name: Arc<str>) -> Result<()> {
@@ -99,6 +112,10 @@ impl Parser {
                 "module `{name}` is nested in more than {MAX_MODULE_NESTING} modules, which tla-rs does not support"
             ))
             .with_span(self.current_span()));
+        }
+        if self.nested_modules.contains_key(&name) {
+            let message = format!("multiple definitions of the module `{name}`");
+            return Err(ParseError::new(message).with_span(self.next_module_header()));
         }
         let first = self.passed_module_bounds + 1;
         let mut depth = 1usize;
@@ -149,6 +166,7 @@ impl Parser {
         let mut tokens = self.tokens[..end].to_vec();
         let end_span = tokens.last().map_or(Span::empty(), |token| token.span);
         tokens.push(Spanned::new(Token::Eof, end_span));
+        let extended = self.extended_names.get(&path).cloned().unwrap_or_default();
         let enclosing = Enclosing {
             modules: self
                 .enclosing
@@ -158,10 +176,9 @@ impl Parser {
                 .cloned()
                 .collect(),
             extends: self
-                .enclosing
                 .extends
                 .iter()
-                .chain(&self.extends)
+                .chain(&self.enclosing.extends)
                 .cloned()
                 .collect(),
             instances: self
@@ -175,6 +192,7 @@ impl Parser {
                 .definitions
                 .keys()
                 .chain(self.fn_definitions.keys())
+                .chain(&self.enclosing.definitions)
                 .cloned()
                 .collect(),
             theorem_names: self.theorem_names.clone(),
@@ -184,8 +202,12 @@ impl Parser {
                 .chain(&self.constants)
                 .cloned()
                 .collect(),
+            until: self.pos,
+            clashing: extended.keys().cloned().collect(),
+            parser: (self.enclosing.parser.is_some() || !extended.is_empty())
+                .then(|| std::rc::Rc::new(self.clone())),
         };
-        Parser {
+        let mut nested = Parser {
             tokens,
             module_name: Some(path),
             nested_module_bounds: self.nested_module_bounds[bounds].to_vec(),
@@ -202,6 +224,114 @@ impl Parser {
             definition_sites: BTreeMap::new(),
             written_names: Default::default(),
             ..self.clone()
+        };
+        nested.used_standard = super::standard_names::used_standard(
+            &nested.tokens[nested.pos..],
+            &nested.nested_module_bounds,
+        );
+        nested.keep_meanings_around();
+        for (name, is_standard) in extended {
+            nested.forget_from_around(&name, is_standard);
+        }
+        nested
+    }
+
+    /// Gives what the modules around this nested one define names of their own
+    /// ([`crate::ast::around_key`]) for those that mean something else in it.
+    fn keep_meanings_around(&mut self) {
+        if self.enclosing.clashing.is_empty() {
+            return;
+        }
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys = (self.enclosing.clashing.iter()).map(|name| around_key(name, &module));
+        self.enclosing.definitions.extend(keys);
+        let definitions = std::mem::take(&mut self.definitions);
+        for (name, body) in definitions {
+            let body = self.with_meanings_around(body);
+            self.definitions.insert(name, body);
+        }
+        let operators = std::mem::take(&mut self.fn_definitions);
+        for (name, (params, body)) in operators {
+            let definition = self.operator_with_meanings_around(params, body);
+            self.fn_definitions.insert(name, definition);
+        }
+    }
+
+    /// [`Parser::with_meanings_around`] for a `body` with `params`.
+    pub(super) fn operator_with_meanings_around(
+        &mut self,
+        params: Vec<Arc<str>>,
+        body: Expr,
+    ) -> (Vec<Arc<str>>, Expr) {
+        match self.with_meanings_around(Expr::Lambda(params, Box::new(body))) {
+            Expr::Lambda(params, body) => (params, *body),
+            body => (Vec::new(), body),
+        }
+    }
+
+    /// `body`, which is written in a module around this nested one, with the names of
+    /// [`Parser::keep_meanings_around`], also for what an instance of such a name has.
+    fn with_meanings_around(&mut self, body: Expr) -> Expr {
+        let clashing = &self.enclosing.clashing;
+        let used = std::cell::RefCell::new(BTreeSet::new());
+        crate::eval::visit_subexpressions(&body, &|part| {
+            let instance = match part {
+                Expr::QualifiedCall(instance, ..) => crate::eval::names_of(instance),
+                _ => &[],
+            };
+            let names = crate::eval::names_of(part).iter().chain(instance);
+            let is_clashing = |name: &&Arc<str>| {
+                let first = name.split('!').next().unwrap_or(name);
+                clashing.contains(*name) || clashing.contains(first)
+            };
+            used.borrow_mut().extend(names.filter(is_clashing).cloned());
+            false
+        });
+        let used = used.into_inner();
+        if used.is_empty() {
+            return body;
+        }
+        let module = self.enclosing.modules.last().cloned().unwrap_or_default();
+        let keys: Vec<(Arc<str>, Arc<str>)> = used
+            .into_iter()
+            .map(|name| (around_key(&name, &module), name))
+            .collect();
+        let names = keys.iter().map(|(key, _)| key.clone());
+        self.enclosing.definitions.extend(names);
+        let renamings: Vec<(Arc<str>, Expr)> = keys
+            .into_iter()
+            .map(|(key, name)| (name, Expr::Var(key)))
+            .collect();
+        crate::substitution::substitute_expr(&body, &renamings)
+    }
+
+    /// Leaves out what the modules around this nested one define or declare as `name`, which it
+    /// has from a module that it extends.
+    fn forget_from_around(&mut self, name: &Arc<str>, is_standard: bool) {
+        self.definitions.remove(name);
+        self.fn_definitions.remove(name);
+        self.operator_arities.remove(name);
+        self.written_conjuncts.remove(name);
+        self.definition_bodies.remove(name);
+        self.constant_operators.remove(name);
+        self.recursive_names.remove(name);
+        self.function_names.remove(name);
+        self.constant_definitions.remove(name);
+        self.undecided_definitions.remove(name);
+        self.named_definitions.remove(name);
+        self.theorem_names.remove(name);
+        self.variables.retain(|other| other != name);
+        self.constants.retain(|other| other != name);
+        self.enclosing.definitions.remove(name);
+        self.enclosing.theorem_names.remove(name);
+        self.enclosing.declared.remove(name);
+        self.enclosing
+            .instances
+            .retain(|instance| instance.alias.as_ref() != Some(name));
+        if is_standard {
+            self.user_infix_ops.remove(name);
+        } else if crate::ast::infix_symbol(name).is_some() || super::builtin_arity(name).is_some() {
+            self.user_infix_ops.insert(name.clone());
         }
     }
 
@@ -289,6 +419,7 @@ impl Parser {
                     let assumed = self.advance() == Token::Assume;
                     let named = match self.peek().clone() {
                         Token::Ident(name) if *self.peek_n(1) == Token::EqEq => {
+                            self.check_theorem_name(&name)?;
                             self.advance();
                             self.advance();
                             Some(name)
@@ -322,6 +453,8 @@ impl Parser {
                         && !self.constants.contains(&name)
                         && !self.variables.contains(&name)
                     {
+                        self.check_theorem_name(&name)?;
+                        let site = self.source.line_char_col(self.current_span().start);
                         self.advance();
                         self.advance();
                         let start = self.pos;
@@ -335,6 +468,7 @@ impl Parser {
                             {
                                 let (_, expr) = self.own_scopes(Vec::new(), expr, declared);
                                 self.theorem_names.insert(name.clone());
+                                self.written_names.theorems.insert(name.clone(), site);
                                 self.definitions.insert(name, expr);
                                 if !self.at_unit_start() {
                                     self.skip_to_next_definition();
@@ -346,6 +480,7 @@ impl Parser {
                                 self.instances.truncate(declared);
                                 self.warnings.truncate(warnings);
                                 self.integer_slash = integer_slash;
+                                self.unread_theorems.insert(name);
                             }
                         }
                     }
@@ -354,6 +489,12 @@ impl Parser {
                 Token::Recursive => {
                     self.advance();
                     for (name, _, span) in self.parse_recursive_declaration()? {
+                        self.check_defined_once(&name, span)?;
+                        if self.written_names.declarations.contains_key(&name) {
+                            let shown = name_shown(&name);
+                            let message = format!("multiple declarations of `{shown}`");
+                            return Err(ParseError::new(message).with_span(span));
+                        }
                         self.record_declaration(&name, span);
                     }
                 }
@@ -383,6 +524,7 @@ impl Parser {
                 }
                 Token::ProofStep
                 | Token::By
+                | Token::Take
                 | Token::New
                 | Token::Prove
                 | Token::Qed
@@ -427,21 +569,25 @@ impl Parser {
                         Definition::Infix { symbol, .. } => symbol,
                         _ => &name,
                     };
-                    if self.theorem_names.remove(defined) {
-                        self.definitions.remove(defined);
-                    }
-                    if self.enclosing.definitions.contains(defined)
-                        && !self.enclosing.theorem_names.contains(defined)
-                    {
+                    if self.enclosing.definitions.contains(defined) {
                         return Err(ParseError::new(format!(
                             "multiple definitions of `{}`: a module around this one defines it",
                             name_shown(defined)
                         ))
                         .with_span(name_span));
                     }
-                    if let Definition::Infix { symbol, .. } = &definition {
-                        self.check_defined_once(symbol, name_span)?;
+                    if self.repeats_an_instance(&definition) {
+                        self.instances.truncate(declared);
+                        let message = format!(
+                            "`{name}` is an instance of this module already; the first one counts"
+                        );
+                        self.warnings.push(Spanned::new(message, name_span));
+                        if let Definition::Instance(repeated) = definition {
+                            self.written_names.repeated.push(repeated);
+                        }
+                        continue;
                     }
+                    self.check_defined_once(defined, name_span)?;
                     self.definition_sites
                         .insert(defined.clone(), self.source.line_char_col(name_span.start));
                     self.slash_defined |= Self::is_slash(defined);
@@ -461,7 +607,9 @@ impl Parser {
                         }),
                         Definition::Function(body) => {
                             let body = self.replacement(&name).map_or(body, Expr::Var);
+                            let body = self.with_one_choice(&name, body);
                             self.function_names.insert(name.clone());
+                            self.written_names.functions.insert(name.clone());
                             self.classify_definition(&name, None, &body);
                             self.definitions.insert(name, body);
                         }
@@ -475,6 +623,10 @@ impl Parser {
                                     None => Expr::Var(target),
                                 },
                                 None => self.native_body(&name, params.as_deref(), body),
+                            };
+                            let body = match params {
+                                Some(_) => body,
+                                None => self.with_one_choice(&name, body),
                             };
                             self.classify_definition(&name, params.as_deref(), &body);
                             let is_zero_arg = params.is_none();
@@ -624,6 +776,30 @@ impl Parser {
                     self.has_side_effect
                         .then(|| crate::ast::SIDE_EFFECT_KEY.into()),
                 )
+                .chain(
+                    self.chooses_at_random
+                        .then(|| crate::ast::RANDOM_KEY.into()),
+                )
+                .chain(
+                    self.selected_operators
+                        .iter()
+                        .map(|name| crate::ast::selected_operator_key(name)),
+                )
+                .chain(
+                    self.replaced_modules
+                        .iter()
+                        .map(|module| crate::ast::replaced_module_key(module)),
+                )
+                .chain(
+                    self.used_standard
+                        .iter()
+                        .map(|name| crate::ast::used_standard_key(name)),
+                )
+                .chain(
+                    self.random_constants
+                        .iter()
+                        .map(|name| crate::ast::random_constant_key(name)),
+                )
                 .collect(),
             local_definitions: self.local_definitions.clone(),
             operator_arities: self.operator_arities.clone(),
@@ -652,43 +828,70 @@ impl Parser {
     fn define_requested_selections(&mut self) {
         let requested: Vec<Selection> = self.requested_selections.iter().cloned().collect();
         for selection in requested {
-            let name = selection.name();
-            if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
-                continue;
-            }
-            let Some(defined) = self.selection_definition(&selection) else {
-                continue;
-            };
-            let (params, body) = match defined {
-                Ok(defined) => defined,
-                Err(error) => {
-                    let span = self
-                        .definition_bodies
-                        .get(&selection.base)
-                        .and_then(|body| self.tokens.get(body.start))
-                        .map_or(Span::empty(), |token| token.span);
-                    let label = format!("subexpression '{name}'");
-                    let body = self.unparsed(&name, &label, span, error);
-                    (Vec::new(), body)
-                }
-            };
-            if params.is_empty() {
-                self.definitions.insert(name, body);
-            } else {
-                self.fn_definitions.insert(name, (params, body));
-            }
+            self.define_selection(&selection);
         }
     }
 
-    /// The error of a second definition of the infix operator `name`, or of one of a
-    /// constant, by the symbol it was first written with or by a synonym of it. After a
-    /// definition that did not parse, what looks like one of the module can belong to a `LET`
-    /// of the failed one, so a second one is no error there and replaces the first.
+    fn define_selection(&mut self, selection: &Selection) {
+        let name = selection.name();
+        if self.definitions.contains_key(&name) || self.fn_definitions.contains_key(&name) {
+            return;
+        }
+        let Some(defined) = self.selection_definition(selection) else {
+            return;
+        };
+        let (params, body) = match defined {
+            Ok(defined) => defined,
+            Err(error) => {
+                let span = self
+                    .definition_bodies
+                    .get(&selection.base)
+                    .and_then(|body| self.tokens.get(body.start))
+                    .map_or(Span::empty(), |token| token.span);
+                let label = format!("subexpression '{name}'");
+                let body = self.unparsed(&name, &label, span, error);
+                (Vec::new(), body)
+            }
+        };
+        if params.is_empty() {
+            self.definitions.insert(name, body);
+        } else {
+            self.fn_definitions.insert(name, (params, body));
+        }
+    }
+
+    /// Whether `definition` is an `INSTANCE` of the module that an earlier one of the same name
+    /// instances, with as many parameters. SANY warns about it and keeps the first one.
+    fn repeats_an_instance(&self, definition: &Definition) -> bool {
+        let Definition::Instance(repeated) = definition else {
+            return false;
+        };
+        self.instances.iter().any(|instance| {
+            instance.alias == repeated.alias
+                && instance.module_name == repeated.module_name
+                && instance.params.len() == repeated.params.len()
+        })
+    }
+
+    /// The error of a theorem or an assumption with the name of a definition of the module,
+    /// the one the parser is at. Two theorems can have one name.
+    fn check_theorem_name(&self, name: &Arc<str>) -> Result<()> {
+        match self.definition_sites.contains_key(name) {
+            true => self.check_defined_once(name, self.current_span()),
+            false => Ok(()),
+        }
+    }
+
+    /// The error of a definition of `name` when the module has defined or declared it, an
+    /// infix operator by the symbol it was first written with or by a synonym of it.
     fn check_defined_once(&self, name: &Arc<str>, span: Span) -> Result<()> {
         let first = match self.definition_sites.get(name) {
-            Some(_) if self.first_definition_error.is_some() => return Ok(()),
             Some((line, column)) => format!("defined at line {line}, column {column}"),
             None if self.constants.contains(name) => "declared as a constant".to_string(),
+            None if self.variables.contains(name) => "declared as a variable".to_string(),
+            None if self.theorem_names.contains(name) || self.unread_theorems.contains(name) => {
+                "the name of a theorem or an assumption".to_string()
+            }
             None => return Ok(()),
         };
         let shown = name_shown(name);
@@ -1297,7 +1500,7 @@ impl Parser {
             }
         };
         self.pos = name_pos + 1;
-        self.skip_failed_definition(self.column_of(name_span.start));
+        self.skip_failed_definition();
         definition
     }
 
@@ -1398,6 +1601,9 @@ impl Parser {
                     name
                 }
             };
+            if self.definition_sites.contains_key(&name) {
+                self.check_defined_once(&name, span)?;
+            }
             let (same_kind, other_kind) = if variables {
                 (
                     self.variables.contains(&name),
@@ -1536,6 +1742,7 @@ pub(crate) fn sany_argument_count(expr: &Expr) -> usize {
         | Expr::Lambda(..)
         | Expr::LabeledAction(..)
         | Expr::ReplacedConstant(..) => 1,
+        Expr::RandomConstant(_, _, body) => sany_argument_count(body),
         Expr::And(..)
         | Expr::Or(..)
         | Expr::Implies(..)

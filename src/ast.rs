@@ -100,16 +100,26 @@ impl PartialOrd for Value {
     }
 }
 
+/// The order of two shared values: one is equal to itself without comparing its parts.
+fn order_shared<T: Ord + ?Sized>(left: &Arc<T>, right: &Arc<T>) -> std::cmp::Ordering {
+    match Arc::ptr_eq(left, right) {
+        true => std::cmp::Ordering::Equal,
+        false => left.cmp(right),
+    }
+}
+
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
             (Value::Bool(l), Value::Bool(r)) => l.cmp(r),
             (Value::Int(l), Value::Int(r)) => l.cmp(r),
-            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => l.cmp(r),
-            (Value::Set(l), Value::Set(r)) => l.cmp(r),
-            (Value::Fn(l), Value::Fn(r)) => l.cmp(r),
-            (Value::Record(l), Value::Record(r)) => l.cmp(r),
-            (Value::Tuple(l), Value::Tuple(r)) => l.cmp(r),
+            (Value::Str(l), Value::Str(r)) | (Value::Model(l), Value::Model(r)) => {
+                order_shared(l, r)
+            }
+            (Value::Set(l), Value::Set(r)) => order_shared(l, r),
+            (Value::Fn(l), Value::Fn(r)) => order_shared(l, r),
+            (Value::Record(l), Value::Record(r)) => order_shared(l, r),
+            (Value::Tuple(l), Value::Tuple(r)) => order_shared(l, r),
             (Value::IntSet(l), Value::IntSet(r)) => l.cmp(r),
             (Value::InfiniteSet(l), Value::InfiniteSet(r)) => l.cmp(r),
             (Value::LazySet(_) | Value::LazyFn(_), _)
@@ -199,18 +209,18 @@ impl Value {
 
     pub fn as_function(&self) -> AsFunction<'_> {
         match self {
-            Value::Fn(f) => AsFunction::Listed((**f).clone()),
-            Value::Record(r) => AsFunction::Listed(
+            Value::Fn(f) => AsFunction::Listed(Cow::Borrowed(f)),
+            Value::Record(r) => AsFunction::Listed(Cow::Owned(
                 r.iter()
                     .map(|(k, v)| (Value::Str(k.clone()), v.clone()))
                     .collect(),
-            ),
-            Value::Tuple(t) => AsFunction::Listed(
+            )),
+            Value::Tuple(t) => AsFunction::Listed(Cow::Owned(
                 t.iter()
                     .enumerate()
                     .map(|(i, v)| (Value::Int(i as i64 + 1), v.clone()))
                     .collect(),
-            ),
+            )),
             Value::LazyFn(function) => AsFunction::Unlisted(function),
             Value::Bool(_)
             | Value::Int(_)
@@ -226,7 +236,7 @@ impl Value {
     /// The set that is the domain of a function, tuple or record.
     pub fn function_domain(&self) -> Option<Value> {
         match self.as_function() {
-            AsFunction::Listed(map) => Some(Value::set(map.into_keys().collect())),
+            AsFunction::Listed(map) => Some(Value::set(map.keys().cloned().collect())),
             AsFunction::Unlisted(function) => Some(function.domain.clone()),
             AsFunction::NotAFunction => None,
         }
@@ -237,7 +247,7 @@ impl Value {
 #[derive(Debug)]
 pub enum AsFunction<'a> {
     /// A function, tuple or record, as its value at each element of its domain.
-    Listed(BTreeMap<Value, Value>),
+    Listed(Cow<'a, BTreeMap<Value, Value>>),
     /// A function whose domain is not a list of elements.
     Unlisted(&'a crate::lazy_value::LazyFunction),
     NotAFunction,
@@ -374,6 +384,20 @@ pub enum CommunityOperator {
     /// computes a value its TLA+ definition does not (`TRUE`, an unbounded
     /// `CHOOSE`, a placeholder record): evaluating it is an error naming it.
     Unsupported(UnsupportedCommunityOperator),
+}
+
+impl CommunityOperator {
+    /// Whether its first argument is an operator, which it applies.
+    pub(crate) fn applies_first_argument(self) -> bool {
+        matches!(
+            self,
+            Self::FoldSet
+                | Self::FoldFunction
+                | Self::FoldFunctionOnSet
+                | Self::FoldSeq
+                | Self::FoldBag
+        )
+    }
 }
 
 /// A CommunityModules operator tla-rs does not evaluate: its module and name.
@@ -637,11 +661,21 @@ pub enum Expr {
     /// What a constant stands for that the cfg replaces by a definition whose value changes
     /// during the search: its name, and the definition, evaluated at each use.
     ReplacedConstant(Arc<str>, Box<Expr>),
+
+    /// The body of a definition without parameters that is a constant and makes a random
+    /// choice: it has one value for the whole run. The first part tells the definition from
+    /// others. The second, [`INSTANCE_NAME`] or what stands for it, tells the copies of the
+    /// definition in the instances of the module from one another.
+    RandomConstant(Arc<str>, Box<Expr>, Box<Expr>),
 }
 
+/// The value of each name in scope, in the order the names were bound.
 #[derive(Clone, Debug)]
 pub struct Env {
     entries: Vec<(Arc<str>, Value)>,
+    /// The [signature](crate::intern::signature) of each name, apart from the entries so that
+    /// a name is looked for among adjacent numbers.
+    signatures: Vec<u64>,
 }
 
 impl Default for Env {
@@ -654,30 +688,93 @@ impl Env {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            signatures: Vec::new(),
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             entries: Vec::with_capacity(cap),
+            signatures: Vec::with_capacity(cap),
         }
     }
 
     /// Where `key` is bound. The keys are distinct, so the search runs from the
-    /// latest binding, which a bound variable or parameter usually is, and
-    /// compares a name's text only when the pointer differs and the length is
-    /// the same.
+    /// latest binding, which a bound variable or parameter usually is.
     fn position(&self, key: &Arc<str>) -> Option<usize> {
-        let text: &str = key;
-        let mut index = self.entries.len();
-        while index > 0 {
-            index -= 1;
-            let name: &str = &self.entries[index].0;
-            if std::ptr::eq(name, text) || (name.len() == text.len() && name == text) {
+        const LATEST: usize = 4;
+        let earlier = self.entries.len().saturating_sub(LATEST);
+        let is_key = |(name, _): &(Arc<str>, Value)| Arc::ptr_eq(name, key);
+        if let Some(index) = self.entries[earlier..].iter().rposition(is_key) {
+            return Some(earlier + index);
+        }
+        let signature = crate::intern::signature(key);
+        let mut end = self.signatures.len();
+        while let Some(index) = last_index_of(&self.signatures[..end], signature) {
+            let name = &self.entries[index].0;
+            if Arc::ptr_eq(name, key) || name == key {
                 return Some(index);
             }
+            end = index;
         }
         None
+    }
+
+    /// Where `key` is bound, looked for first at `expected`: names that are bound in turn, as
+    /// the variables of a state are, stand next to each other.
+    fn position_from(&self, expected: usize, key: &Arc<str>) -> Option<usize> {
+        match self.entries.get(expected) {
+            Some((name, _)) if Arc::ptr_eq(name, key) => Some(expected),
+            _ => self.position(key),
+        }
+    }
+
+    /// The value of each of `names`.
+    pub(crate) fn values_of<'a>(
+        &'a self,
+        names: &'a [Arc<str>],
+    ) -> impl Iterator<Item = Option<&'a Value>> {
+        let mut expected = 0;
+        names.iter().map(move |name| {
+            let index = self.position_from(expected, name)?;
+            expected = index + 1;
+            Some(&self.entries[index].1)
+        })
+    }
+
+    /// The value of each of `names`, when they all have one. The vector is kept in a state, so it
+    /// takes no more memory than they need.
+    pub(crate) fn all_values_of(&self, names: &[Arc<str>]) -> Option<Vec<Value>> {
+        let mut values = Vec::with_capacity(names.len());
+        for value in self.values_of(names) {
+            values.push(value?.clone());
+        }
+        Some(values)
+    }
+
+    /// Binds `key`, which has no value, to `value`.
+    pub(crate) fn bind_new(&mut self, key: Arc<str>, value: Value) {
+        debug_assert!(self.position(&key).is_none(), "{key} has a value");
+        self.signatures.push(crate::intern::signature(&key));
+        self.entries.push((key, value));
+    }
+
+    /// Binds each of `names` to its value among `values`.
+    pub(crate) fn bind_each(&mut self, names: &[Arc<str>], values: &[Value]) {
+        let mut expected = 0;
+        for (name, value) in names.iter().zip(values) {
+            let index = match self.position_from(expected, name) {
+                Some(index) => {
+                    self.entries[index].1 = value.clone();
+                    index
+                }
+                None => {
+                    self.bind_new(name.clone(), value.clone());
+                    self.entries.len() - 1
+                }
+            };
+            expected = index + 1;
+        }
     }
 
     pub fn get(&self, key: &Arc<str>) -> Option<&Value> {
@@ -688,7 +785,7 @@ impl Env {
         match self.position(&key) {
             Some(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
             None => {
-                self.entries.push((key, value));
+                self.bind_new(key, value);
                 None
             }
         }
@@ -696,6 +793,7 @@ impl Env {
 
     pub fn remove(&mut self, key: &Arc<str>) -> Option<Value> {
         let index = self.position(key)?;
+        self.signatures.remove(index);
         Some(self.entries.remove(index).1)
     }
 
@@ -751,13 +849,45 @@ impl FromIterator<(Arc<str>, Value)> for Env {
             },
             "Env::from_iter called with duplicate keys"
         );
-        Self { entries }
+        let signatures = entries
+            .iter()
+            .map(|(name, _)| crate::intern::signature(name))
+            .collect();
+        Self {
+            entries,
+            signatures,
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The index of the last of `signatures` that is `wanted`. Those of a chunk are compared
+/// together, which the compiler does several at a time.
+fn last_index_of(signatures: &[u64], wanted: u64) -> Option<usize> {
+    const TOGETHER: usize = 8;
+    let mut end = signatures.len();
+    while let Some(chunk) = signatures[..end].last_chunk::<TOGETHER>() {
+        if chunk
+            .iter()
+            .fold(false, |found, &one| found | (one == wanted))
+        {
+            break;
+        }
+        end -= TOGETHER;
+    }
+    signatures[..end].iter().rposition(|&one| one == wanted)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub values: Vec<Value>,
+}
+
+impl std::hash::Hash for State {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for value in &self.values {
+            state.write_u64(crate::shared_values::hash_of(value));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -769,6 +899,14 @@ pub struct InstanceDecl {
     pub local: bool,
     /// The line and column of the module's name in the `INSTANCE`.
     pub site: (usize, usize),
+}
+
+impl InstanceDecl {
+    /// Whether the module writes the instance, and does not have it for what a module it imports
+    /// needs.
+    pub(crate) fn is_written(&self) -> bool {
+        self.site != (0, 0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -847,9 +985,29 @@ pub(crate) fn local_key(name: &str, module: &str) -> Arc<str> {
     format!("{name}{LOCAL_MARK}{}", module.replace(['!', '.'], " ")).into()
 }
 
+const AROUND: &str = " around";
+
+/// The name that a module nested in `module` has for what `name` means there, where `name` means
+/// something else in the nested one, which has it from a module that it extends.
+pub(crate) fn around_key(name: &str, module: &str) -> Arc<str> {
+    local_key(name, &format!("{module}{AROUND}"))
+}
+
+/// The name that `key` is the [`around_key`] of, and the module.
+pub(crate) fn name_around(key: &str) -> Option<(Arc<str>, Arc<str>)> {
+    let (name, module) = key.strip_suffix(AROUND)?.split_once(LOCAL_MARK)?;
+    Some((name.into(), module.replace(' ', "!").into()))
+}
+
 /// Whether `name` is a [`local_key`].
 pub(crate) fn is_local_key(name: &str) -> bool {
     name.contains(LOCAL_MARK)
+}
+
+/// Whether `key` is the [`local_key`] of `name` in some module.
+pub(crate) fn is_local_key_of(key: &str, name: &str) -> bool {
+    key.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with(LOCAL_MARK))
 }
 
 /// `name` with each [`local_key`] in it, such as the instance of an
@@ -923,6 +1081,73 @@ pub(crate) fn imported_constant_key(name: &str) -> Arc<str> {
 /// that calls one of an instance.
 pub(crate) fn imported_candidate_key(name: &str) -> Arc<str> {
     format!("{name}(?)").into()
+}
+
+/// The key among the symbols a module is parsed with that tells that the nested module `path`
+/// has `name` from a module that it extends, which comes before what the modules around it
+/// define. `is_standard` is whether it is the operator of a standard module.
+pub(crate) fn extended_key(path: &str, name: &str, is_standard: bool) -> Arc<str> {
+    let source = if is_standard { "standard" } else { "extended" };
+    format!("{path} {source} {name}").into()
+}
+
+/// The path, the name and whether it is standard of an [`extended_key`].
+pub(crate) fn extended_name(key: &str) -> Option<(&str, &str, bool)> {
+    let (path, rest) = key.split_once(' ')?;
+    let (source, name) = rest.split_once(' ')?;
+    Some((path, name, source == "standard"))
+}
+
+/// The key in [`Spec::infix_symbols`] that tells that a module makes a random choice.
+pub(crate) const RANDOM_KEY: &str = "(random)";
+
+/// The key in [`Spec::infix_symbols`] of the definition `name`, which makes a random choice
+/// through what other definitions choose and is a constant.
+pub(crate) fn random_constant_key(name: &str) -> Arc<str> {
+    format!("{name}{RANDOM_KEY}").into()
+}
+
+/// The key in [`Spec::infix_symbols`] of the standard operator `name`, which the module applies
+/// through an instance, as in `I!PrintT(x)`.
+pub(crate) fn selected_operator_key(name: &str) -> Arc<str> {
+    format!("!{name}").into()
+}
+
+/// The ending of a [`replaced_module_key`].
+pub(crate) const REPLACED_ENDING: &str = "(file)";
+
+/// The key in [`Spec::infix_symbols`] that tells that a file takes the place of the standard
+/// module `module`, which the module imports, or that `module` is not the one of the book
+/// "Specifying Systems" ([`crate::stdlib::BOOK_SOURCES`]).
+pub(crate) fn replaced_module_key(module: &str) -> Arc<str> {
+    format!("{module}{REPLACED_ENDING}").into()
+}
+
+/// The ending of a [`used_standard_key`].
+pub(crate) const USED_STANDARD_ENDING: &str = "(set)";
+
+/// The key in [`Spec::infix_symbols`] of the operator `name` of a standard module, which
+/// the module uses and not through an instance.
+pub(crate) fn used_standard_key(name: &str) -> Arc<str> {
+    format!("{name}{USED_STANDARD_ENDING}").into()
+}
+
+/// What tells an [`Expr::RandomConstant`] the instance it is in, where it stands for the alias:
+/// two named instances of a module choose apart from one another, as in TLC.
+pub(crate) const INSTANCE_NAME: &str = "$instance";
+
+/// What [`INSTANCE_NAME`] stands for in an instance whose constants can differ from one use of
+/// it to the next, one with arguments or in a `LET`. A definition has no single value there,
+/// and the choice is made at each use.
+pub(crate) const EACH_USE: Expr = Expr::Lit(Value::Bool(false));
+
+/// Whether `instance`, what stands for [`INSTANCE_NAME`], is or is inside an instance of
+/// [`EACH_USE`].
+pub(crate) fn chooses_at_each_use(instance: &Expr) -> bool {
+    match instance {
+        Expr::TupleLit(places) => places.iter().any(chooses_at_each_use),
+        instance => *instance == EACH_USE,
+    }
 }
 
 /// The string that the second conjunct in [`checked_formula`] compares with itself. No module
@@ -1006,6 +1231,18 @@ pub struct WrittenNames {
     /// The operator in whose definition the `INSTANCE` at each [`InstanceDecl::site`] is
     /// written. It is not defined there yet, unlike a function.
     pub within: BTreeMap<(usize, usize), Arc<str>>,
+    /// Where each named theorem whose statement is a definition begins.
+    pub theorems: BTreeMap<Arc<str>, (usize, usize)>,
+    /// The definitions of functions, `f[x \in S] == e`, which can use their own names.
+    pub functions: BTreeSet<Arc<str>>,
+    /// The instances left out because the module has one of the same module under the name.
+    pub repeated: Vec<InstanceDecl>,
+    /// The symbols that a module named like a standard one defines in its own way and that keep
+    /// their standard meaning, because tla-rs cannot redefine them, by their [`infix_key`].
+    pub native_symbols: BTreeSet<Arc<str>>,
+    /// The named instances of such a module that only definitions left to the native operators
+    /// use.
+    pub native_instances: BTreeSet<Arc<str>>,
 }
 
 /// Where a nested module is written, and what it sees there.
@@ -1014,7 +1251,8 @@ pub struct NestedScope {
     /// The path of the module, `M!N` for a module `N` nested in `M`: the name an
     /// [`InstanceDecl`] or [`Spec::extends`] refers to it by.
     pub path: Arc<str>,
-    /// The modules that those around it extend.
+    /// The modules that those around it extend, those of the innermost first, which is the
+    /// order in which they give a name.
     pub extends: Vec<Arc<str>>,
     /// The instances that those around it declare before it.
     pub instances: Vec<InstanceDecl>,
@@ -1076,8 +1314,10 @@ pub struct Spec {
     /// defining, declaring or importing, so that a use of a built-in symbol among them
     /// (`:>`, `@@`, `\oplus`, ...) applies that one. A nested module has those that the
     /// modules around it import too. The constants of other modules that it was parsed as using
-    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`], and
-    /// [`SIDE_EFFECT_KEY`].
+    /// are here as well, by their [`imported_constant_key`] or [`imported_candidate_key`],
+    /// with [`SIDE_EFFECT_KEY`], [`RANDOM_KEY`], the definitions of the module named by a
+    /// [`random_constant_key`], the operators named by a [`selected_operator_key`] and the sets
+    /// named by a [`used_standard_key`].
     pub infix_symbols: BTreeSet<Arc<str>>,
     /// The names the module defines `LOCAL`, which the modules importing it do not see.
     pub local_definitions: BTreeSet<Arc<str>>,
@@ -1231,9 +1471,30 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// The modules that the module's `EXTENDS` names.
+    pub fn written_extends(&self) -> impl Iterator<Item = &str> {
+        let extends = self.extends.iter().map(AsRef::as_ref);
+        extends.filter(|module| !crate::stdlib::is_native_part(module))
+    }
+
     /// Whether a module of the specification is known to have a side effect.
     pub(crate) fn has_side_effect(&self) -> bool {
         self.infix_symbols.contains(SIDE_EFFECT_KEY)
+    }
+
+    /// Whether the module is known to make a random choice.
+    pub(crate) fn chooses_at_random(&self) -> bool {
+        self.infix_symbols.contains(RANDOM_KEY)
+    }
+
+    /// Whether the module applies the standard operator `name` through an instance.
+    pub(crate) fn selects_operator(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&selected_operator_key(name))
+    }
+
+    /// Whether the module uses `name` as the operator of a standard module.
+    pub(crate) fn uses_standard(&self, name: &str) -> bool {
+        self.infix_symbols.contains(&used_standard_key(name))
     }
 
     /// Whether the module defines `name` `LOCAL`, or `name` is a subexpression name
@@ -1244,6 +1505,18 @@ impl Spec {
             || name
                 .split_once('!')
                 .is_some_and(|(base, _)| !base.is_empty() && is_local(base))
+    }
+
+    /// The definitions and named instances that this module declares `LOCAL`. They hide what
+    /// an unnamed `INSTANCE` brings in under the same names, also from those importing it.
+    pub(crate) fn local_names(&self) -> BTreeSet<Arc<str>> {
+        let definitions = self.definitions.keys();
+        let instances = self.instances.iter().filter(|inst| inst.local);
+        definitions
+            .filter(|name| self.defines_local(name))
+            .chain(instances.filter_map(|inst| inst.alias.as_ref()))
+            .cloned()
+            .collect()
     }
 
     /// The definitions that the unnamed instances without substitutions of modules
@@ -1647,9 +1920,10 @@ fn selects_only_fairness(
             scope.insert(name.clone(), (params, Arc::new(bound.clone())));
             selects_only_fairness(body, vars, &scope, entered)
         }
-        Expr::Var(name) | Expr::FnCall(name, _) => {
+        Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => {
             let has_constant_arguments = match expr {
                 Expr::FnCall(_, args) => args.iter().all(is_constant),
+                Expr::CustomOp(_, l, r) => is_constant(l) && is_constant(r),
                 _ => true,
             };
             has_constant_arguments
@@ -2013,7 +2287,9 @@ impl Normalizer<'_> {
     /// and its instances are built only where they are needed.
     fn has_deferred_call(&self, expr: &Expr, scope: &DefinitionMap) -> bool {
         crate::eval::refers_through_definitions(expr, &DefinitionMap::new(), &|e| match e {
-            Expr::Var(_) | Expr::FnCall(..) => crate::eval::defines_temporal(e, scope),
+            Expr::Var(_) | Expr::FnCall(..) | Expr::CustomOp(..) => {
+                crate::eval::defines_temporal(e, scope)
+            }
             Expr::Let(_, binding, _) => crate::eval::parameterized_let_op(binding)
                 .is_some_and(|(_, body)| crate::eval::reaches_temporal(body, scope)),
             Expr::QualifiedCall(instance, op, _) => self
@@ -2259,6 +2535,10 @@ impl Normalizer<'_> {
             }
             Expr::Var(name) => self.inline(expr, name, &[], scope, level, depth),
             Expr::FnCall(name, args) => self.inline(expr, name, args, scope, level, depth),
+            Expr::CustomOp(name, l, r) => {
+                let args = [l.as_ref().clone(), r.as_ref().clone()];
+                self.inline(expr, name, &args, scope, level, depth)
+            }
             Expr::QualifiedCall(..) => self.inline_qualified(expr, scope, level, depth),
             _ => expr.clone(),
         }
@@ -2905,7 +3185,97 @@ pub struct InvariantViolationInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::Expr;
+    use std::sync::Arc;
+
+    use super::{Env, Expr, Value, last_index_of};
+    use crate::intern::signature;
+
+    fn names(texts: &[&str]) -> Vec<Arc<str>> {
+        texts.iter().map(|&text| text.into()).collect()
+    }
+
+    fn number(value: &Value) -> i64 {
+        match value {
+            Value::Int(number) => *number,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_name_is_found_among_names_with_the_same_signature() {
+        let texts = [
+            "received_a_messages",
+            "received_b_messages",
+            "c",
+            "d",
+            "e",
+            "f",
+            "received_g_messages",
+        ];
+        assert_eq!(signature(texts[0]), signature(texts[1]));
+        let mut env = Env::new();
+        for (value, name) in names(&texts).into_iter().enumerate() {
+            assert!(env.insert(name, Value::Int(value as i64)).is_none());
+        }
+        let found = |env: &Env, text: &str| env.get(&text.into()).map(number);
+        assert_eq!(
+            texts.map(|text| found(&env, text)),
+            [0, 1, 2, 3, 4, 5, 6].map(Some)
+        );
+        assert_eq!(found(&env, "received_h_messages"), None);
+        assert_eq!(
+            env.remove(&"received_b_messages".into())
+                .map(|v| number(&v)),
+            Some(1)
+        );
+        assert_eq!(found(&env, "received_a_messages"), Some(0));
+        assert_eq!(found(&env, "received_b_messages"), None);
+        assert_eq!(found(&env, "received_g_messages"), Some(6));
+        assert_eq!(
+            env.insert("c".into(), Value::Int(9)).map(|v| number(&v)),
+            Some(2)
+        );
+        assert_eq!(found(&env, "c"), Some(9));
+    }
+
+    #[test]
+    fn names_bound_together_are_read_together_in_any_order() {
+        let bound = names(&["x", "y", "z", "u", "v", "w"]);
+        let values: Vec<Value> = (0..6).map(Value::Int).collect();
+        let mut env: Env = [("y".into(), Value::Int(7)), ("k".into(), Value::Int(8))]
+            .into_iter()
+            .collect();
+        env.bind_each(&bound, &values);
+        let read = |texts: &[&str]| {
+            let values = |names: &[Arc<str>]| {
+                let found = env.values_of(names);
+                found.map(|value| value.map(number)).collect::<Vec<_>>()
+            };
+            values(&names(texts))
+        };
+        assert_eq!(read(&["x", "y", "z"]), [Some(0), Some(1), Some(2)]);
+        assert_eq!(
+            read(&["w", "none", "k", "x"]),
+            [Some(5), None, Some(8), Some(0)]
+        );
+        assert_eq!(env.iter().count(), 7);
+        let all = env.all_values_of(&bound).unwrap();
+        assert_eq!((all.capacity(), all), (6, values));
+        assert!(env.all_values_of(&names(&["x", "none"])).is_none());
+    }
+
+    #[test]
+    fn the_last_of_equal_signatures_is_found_in_and_before_whole_chunks() {
+        for length in 0..20 {
+            for place in 0..length {
+                let mut signatures = vec![0; length];
+                signatures[place] = 1;
+                assert_eq!(last_index_of(&signatures, 1), Some(place));
+                assert_eq!(last_index_of(&signatures, 2), None);
+            }
+            assert_eq!(last_index_of(&vec![1; length], 1), length.checked_sub(1));
+        }
+    }
 
     /// The parser inlines definitions, so the expressions of a spec can be a large
     /// part of the memory of a run.

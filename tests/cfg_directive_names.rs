@@ -127,6 +127,40 @@ fn the_mcp_server_reads_the_directives_alike() {
     ));
 }
 
+/// A `state_constraint` means by `Nat` what the spec or its cfg does.
+#[test]
+fn the_state_constraint_has_the_names_of_the_spec() {
+    let search = "INIT Init\nNEXT Next\nCONSTANT Nat";
+    for (name, definitions, given) in [
+        ("constraint_value", "", "= {0, 1}"),
+        ("constraint_replaced", "Few == {0, 1}", "<- Few"),
+    ] {
+        let path = write_spec(name, definitions, &format!("{search} {given}"));
+        let output = check_spec(&path, Some("x \\in Nat"));
+        assert!(
+            matches!(&output.outcome, CheckOutcome::Ok { stats, .. } if stats.states_explored == 2),
+            "{name}: {:?}",
+            output.outcome
+        );
+    }
+}
+
+/// The error for a `state_constraint` that the cfg makes FALSE names it as the spec does, and a
+/// comment beside the name is not part of it.
+#[test]
+fn an_error_names_the_state_constraint_as_the_spec_does() {
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT Limit = FALSE";
+    let path = write_spec("constraint_error", "Limit == x < 2", cfg);
+    for constraint in ["Limit", "(Limit) \\* a comment"] {
+        let output = check_spec(&path, Some(constraint));
+        let text = format!("{:?}", output.outcome);
+        assert!(
+            text.contains("the constraint Limit is equal to FALSE"),
+            "{text}"
+        );
+    }
+}
+
 /// The warning about the invariants detected by their names leaves the `state_constraint`
 /// out also when a `PROPERTY` adds an invariant of its own, and is absent when none is left.
 #[test]

@@ -26,14 +26,36 @@ use crate::ast::{DefinitionMap, Env, Expr, Value};
 use crate::checker::format_value;
 use crate::eval::{STACK_GROWTH, STACK_RED_ZONE};
 
+/// The level of the state that an expression is evaluated in, and how many steps that state is
+/// ahead of the one that constants have the level of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRead {
+    pub level: i64,
+    pub ahead: i64,
+}
+
+/// The state that `Trace` ends with where an expression is evaluated, apart from the values that
+/// the state has: the stored state the search is at, whether the state is a successor of that
+/// one, and the states left on the way to a next state. `at_step_start` ends it with the first
+/// of those left, as for a constant, which has the same value on both sides of a step.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TracePosition {
+    pub current: Option<usize>,
+    pub at_successor: bool,
+    pub left_for_next_state: Vec<Vec<Value>>,
+    pub at_step_start: bool,
+}
+
 /// An expression with one name left open, and the values and definitions the rest
-/// of it reads.
+/// of it reads. `level` and `trace` are those it was made at, if it reads them.
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub param: Arc<str>,
     pub body: Arc<Expr>,
     pub env: Env,
     pub defs: DefinitionMap,
+    pub level: Option<LevelRead>,
+    pub trace: Option<TracePosition>,
 }
 
 impl PartialEq for Closure {
@@ -42,6 +64,8 @@ impl PartialEq for Closure {
             && self.body == other.body
             && self.env.iter().eq(other.env.iter())
             && self.defs == other.defs
+            && self.level == other.level
+            && self.trace == other.trace
     }
 }
 

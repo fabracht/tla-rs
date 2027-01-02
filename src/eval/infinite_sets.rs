@@ -165,11 +165,16 @@ fn capture(param: &Arc<str>, body: &Expr, env: &Env, defs: &Definitions) -> Clos
         ),
         None => (env.clone(), defs.clone()),
     };
+    let level = super::search_reads::reads_level(body, &defs).then(super::global_state::level_read);
+    let trace = super::global_state::trace_position()
+        .filter(|_| super::search_reads::reads_trace(body, &defs));
     Closure {
         param: param.clone(),
         body: Arc::new(body.clone()),
         env,
         defs,
+        level,
+        trace,
     }
 }
 
@@ -183,7 +188,7 @@ fn each_applied<T>(
     let mut env = closure.env.clone();
     for value in values {
         env.insert(closure.param.clone(), argument(&value));
-        let result = eval(&closure.body, &mut env, &closure.defs)?;
+        let result = body_value(closure, &mut env)?;
         receive(value, result)?;
     }
     Ok(())
@@ -192,7 +197,21 @@ fn each_applied<T>(
 fn applied(closure: &Closure, argument: Value) -> Result<Value> {
     let mut env = closure.env.clone();
     env.insert(closure.param.clone(), argument);
-    eval(&closure.body, &mut env, &closure.defs)
+    body_value(closure, &mut env)
+}
+
+/// The value of the expression of `closure` in `env`, at the level and with the `Trace` that the
+/// closure was made at.
+fn body_value(closure: &Closure, env: &mut Env) -> Result<Value> {
+    let mut evaluate = || eval(&closure.body, env, &closure.defs);
+    let mut at_level = || match closure.level {
+        Some(read) => super::global_state::at_level_read(read, &mut evaluate),
+        None => evaluate(),
+    };
+    match &closure.trace {
+        Some(position) => super::global_state::at_trace_position(position, at_level),
+        None => at_level(),
+    }
 }
 
 fn holds(closure: &Closure, argument: Value) -> Result<bool> {
@@ -247,6 +266,8 @@ fn constant_function(domain: Value, value: Value) -> Value {
         body: Arc::new(Expr::Lit(value)),
         env: Env::new(),
         defs: Definitions::new(),
+        level: None,
+        trace: None,
     };
     LazyFunction {
         domain,
@@ -826,13 +847,9 @@ pub(crate) fn every_image(
 /// The value of `function` at every element of its domain that `EXCEPT` did not
 /// change, when its expression does not depend on the element.
 fn constant_image(function: &LazyFunction) -> Option<Result<Value>> {
-    let Closure {
-        param,
-        body,
-        env,
-        defs,
-    } = &function.values;
-    (!expr_references(body, param)).then(|| eval(body, &mut env.clone(), defs))
+    let closure = &function.values;
+    (!expr_references(&closure.body, &closure.param))
+        .then(|| body_value(closure, &mut closure.env.clone()))
 }
 
 /// Whether the domain of `function` certainly has an element that `EXCEPT` did not
@@ -1228,9 +1245,8 @@ pub(crate) fn functions_equal(left: &Value, right: &Value) -> Result<bool> {
             Value::LazyFn(function) => function.updates.keys().cloned().collect(),
             _ => Vec::new(),
         });
-    let image = |function: &Value, key: &Value| {
-        super::helpers::apply_fn_value(function.clone(), key.clone())
-    };
+    let image =
+        |function: &Value, key: &Value| super::helpers::apply_fn_value(function, key.clone());
     let same_images = every_part_contained(
         updated
             .chain(witnesses(&left_domain))
@@ -1282,7 +1298,6 @@ mod tests {
     fn value(source: &str) -> Result<Value> {
         let mut env = Env::new();
         crate::stdlib::load_builtins(&mut env);
-        crate::stdlib::load_module("Integers", &mut env);
         let expr = crate::parser::parse_expr(source).expect("an expression");
         eval(&expr, &mut env, &Definitions::new())
     }

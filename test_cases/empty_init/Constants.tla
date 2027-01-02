@@ -9,4 +9,11 @@ Mutual == C /\ D /\ E /\ F /\ G /\ H /\ I /\ J /\ K /\ L /\ M
 Exceeds == 1 > 5
 Next == TRUE
 Spec == C /\ [][Next]_<<>>
+Listed ==
+  /\ TRUE /\ Exceeds
+  /\ [][Next]_<<>>
+ListedByWord ==
+  /\ TRUE \land Exceeds
+  /\ [][Next]_<<>>
+Parenthesized == TRUE /\ (Exceeds /\ [][Next]_<<>>)
 ====

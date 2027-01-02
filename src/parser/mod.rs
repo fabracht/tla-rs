@@ -5,12 +5,15 @@ pub(crate) mod lexing;
 mod precedence;
 mod primary;
 mod spec;
+mod standard_names;
+mod standard_text;
 mod subexpression;
 
 pub(crate) use self::constant_level::can_branch;
 pub use self::error::ParseError;
 pub use self::lexing::Parser;
 pub(crate) use self::spec::sany_argument_count;
+pub(crate) use self::standard_text::standard_text_imports;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -98,12 +101,34 @@ pub fn module_name(input: &str) -> Option<Arc<str>> {
 }
 
 /// The argument count of a built-in operator a cfg may substitute: a keyword of the
-/// standard modules, or `Nat` and `Int`.
+/// standard modules.
 pub fn builtin_arity(name: &str) -> Option<usize> {
-    match name {
-        "Nat" | "Int" => Some(0),
-        _ => crate::lexer::builtin_operator_arity(name),
-    }
+    crate::lexer::builtin_operator_arity(name)
+}
+
+/// The operator `name` of a standard module, one that [`builtin_arity`] knows, as a definition.
+pub(crate) fn builtin_definition(name: &str) -> Option<(Vec<Arc<str>>, Expr)> {
+    let written: Vec<Arc<str>> = (1..=builtin_arity(name)?)
+        .map(|argument| format!("argument{argument}").into())
+        .collect();
+    let body = match written.as_slice() {
+        [] => parse_expr(name).ok()?,
+        _ => parse_expr(&format!("{name}({})", written.join(", "))).ok()?,
+    };
+    let params: Vec<Arc<str>> = written
+        .iter()
+        .map(|param| format!("{param}$").into())
+        .collect();
+    let renames: Vec<(Arc<str>, Expr)> = (written.into_iter())
+        .zip(params.iter().cloned().map(Expr::Var))
+        .collect();
+    let body = crate::substitution::substitute_expr(&body, &renames);
+    Some((params, body))
+}
+
+/// The names of the standard modules' operators that the lexer reads as keywords.
+pub(crate) fn standard_names() -> impl Iterator<Item = &'static str> {
+    crate::lexer::builtin_operators().map(|(name, _)| name)
 }
 
 pub fn parse(input: &str) -> Result<Spec> {
@@ -141,8 +166,9 @@ pub const REDEFINABLE_INFIX_SYMBOLS: [&str; 9] =
     ["oplus", "ominus", "o", ":>", "@@", "/", "&", "|", "$"];
 
 /// [`parse_with_overrides`] for a module whose uses of the built-in infix
-/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), refer to definitions
-/// or constants it extends. They can hold the
+/// `symbols`, each given as its [`infix_key`](crate::ast::infix_key), and of the
+/// [`standard_names`] among them refer to definitions or declarations it imports. They can
+/// hold the
 /// [`imported_constant_key`](crate::ast::imported_constant_key) or the
 /// [`imported_candidate_key`](crate::ast::imported_candidate_key) of other names too.
 pub fn parse_with_infix_symbols(
@@ -200,9 +226,23 @@ fn parse_as_written(
 ) -> Result<(Spec, Vec<Spanned<String>>)> {
     let mut parser = Parser::new(input)?;
     parser.operator_overrides = overrides.clone();
+    let of_native = parser.leave_native_definitions(symbols);
     for symbol in symbols {
         if **symbol == *crate::ast::SIDE_EFFECT_KEY {
             parser.has_side_effect = true;
+        } else if **symbol == *crate::ast::RANDOM_KEY {
+            parser.chooses_at_random = true;
+        } else if let Some((path, name, is_standard)) = crate::ast::extended_name(symbol) {
+            let extended = parser.extended_names.entry(path.into()).or_default();
+            extended.insert(name.into(), is_standard);
+        } else if let Some(module) = symbol.strip_suffix(crate::ast::REPLACED_ENDING) {
+            parser.replaced_modules.insert(module.into());
+        } else if let Some(name) = symbol.strip_prefix('!') {
+            parser.selected_operators.insert(name.into());
+        } else if let Some(name) = symbol.strip_suffix(crate::ast::RANDOM_KEY) {
+            parser.random_constants.insert(name.into());
+        } else if symbol.ends_with(crate::ast::USED_STANDARD_ENDING) {
+            continue;
         } else if let Some(candidate) = symbol.strip_suffix("(?)") {
             parser.imported_candidates.insert(candidate.into());
         } else if let Some(constant) = symbol.strip_suffix("()") {
@@ -211,6 +251,8 @@ fn parse_as_written(
             parser.user_infix_ops.insert(symbol.clone());
         }
     }
+    parser.name_own_operators();
+    parser.used_standard.extend(of_native);
     parser.requested_selections = selections.clone();
     let spec = parser.parse_spec()?;
     let warnings = parser.take_warnings();
@@ -221,17 +263,41 @@ fn parse_as_written(
 }
 
 pub fn parse_expr(input: &str) -> Result<Expr> {
-    parse_expr_with_overrides(input, &OperatorOverrides::new())
+    parse_expr_with(
+        input,
+        &OperatorOverrides::new(),
+        BTreeSet::new(),
+        Vec::new(),
+    )
 }
 
-/// [`parse_expr`] for an expression about a spec: an operator that the cfg replaces in the
-/// root module refers to its replacement among `overrides`.
-pub(crate) fn parse_expr_with_overrides(
+/// [`parse_expr`] for an expression about `spec`: an operator that the cfg replaces in the
+/// root module refers to its replacement, and a name that is built in elsewhere to what `spec`
+/// defines or declares under it.
+pub(crate) fn parse_expr_about(input: &str, spec: &Spec) -> Result<Expr> {
+    let is_own = |name: &&str| {
+        spec.definitions.contains_key(*name)
+            || spec
+                .vars
+                .iter()
+                .chain(&spec.constants)
+                .any(|own| **own == **name)
+    };
+    let own: BTreeSet<Arc<str>> = standard_names().filter(is_own).map(Arc::from).collect();
+    parse_expr_with(input, &spec.operator_overrides, own, spec.instances.clone())
+}
+
+fn parse_expr_with(
     input: &str,
     overrides: &OperatorOverrides,
+    own: BTreeSet<Arc<str>>,
+    instances: Vec<crate::ast::InstanceDecl>,
 ) -> Result<Expr> {
     let module: Arc<str> = "expression".into();
     let mut parser = Parser::new(input)?;
+    parser.instances = instances;
+    parser.user_infix_ops = own;
+    parser.name_own_operators();
     parser.operator_overrides = overrides
         .iter()
         .filter_map(|(name, replacements)| {

@@ -179,7 +179,7 @@ pub(super) fn bag_sub(
 
 fn function_map_if_listed(bag: &Value) -> Result<Option<Counts>> {
     match bag.as_function() {
-        AsFunction::Listed(counts) => Ok(Some(counts)),
+        AsFunction::Listed(counts) => Ok(Some(counts.into_owned())),
         AsFunction::Unlisted(_) => Ok(None),
         AsFunction::NotAFunction => Err(EvalError::type_mismatch("Fn", bag.clone())),
     }

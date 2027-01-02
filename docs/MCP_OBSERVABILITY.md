@@ -108,7 +108,7 @@ Two opt-in inputs turn a run into a measurement:
   `invariant_violation` (or `property_violation`) with the first recorded
   trace, as the CLI's `--continue --json` does; when an evaluation error ends the
   search, the outcome is the `error` and `partial_stats` holds the violations
-  counted before it
+  and the `count_satisfying` results counted before it
 
 ### 🔭 #1: Pre-flight branching-factor estimator
 

@@ -355,7 +355,7 @@ fn parse_constant_value_from_tokens(tokens: &[Token], pos: &mut usize) -> Result
         return Ok(first);
     }
     let points = |operand: &Value| match operand.as_function() {
-        AsFunction::Listed(points) => Ok(points),
+        AsFunction::Listed(points) => Ok(points.into_owned()),
         AsFunction::Unlisted(_) | AsFunction::NotAFunction => Err(format!(
             "'@@' requires function operands built with ':>', got {}",
             crate::checker::format_value(operand)
@@ -792,9 +792,14 @@ pub fn is_value_definition(name: &str) -> bool {
 const TARGET_SUFFIX: &str = "$cfg";
 
 /// The copy of the definition `target` that a cfg substitution by `target` puts in
-/// the modules that see another definition of that name.
+/// the place of another definition ([`separate_targets`]).
 fn target_copy_name(target: &str) -> Arc<str> {
     Arc::from(format!("{target}{TARGET_SUFFIX}"))
+}
+
+/// `text` with each [`target_copy_name`] in it as the name of the definition it copies.
+pub fn with_target_names(text: &str) -> String {
+    text.replace(TARGET_SUFFIX, "")
 }
 
 /// Whether `name` is a [`target_copy_name`].
@@ -802,11 +807,13 @@ pub(crate) fn is_target_copy(name: &str) -> bool {
     name.ends_with(TARGET_SUFFIX)
 }
 
-/// Whether `name` is a definition the spec declares, rather than one made for
-/// a cfg value ([`is_value_definition`]), a copy of a cfg substitution's target, or an abstract copy of an instance's
-/// definition ([`crate::substitution::InstanceAbstraction::abstract_key`]).
+/// Whether `name` is a definition that the root module sees, rather than one made for a cfg
+/// value ([`is_value_definition`]), a copy of a cfg substitution's target, an abstract copy of
+/// an instance's definition ([`crate::substitution::InstanceAbstraction::abstract_key`]), or
+/// one that only an imported module uses ([`crate::ast::local_key`]).
 pub fn is_declared_definition(name: &str) -> bool {
     !is_value_definition(name)
+        && !crate::ast::is_local_key(name)
         && !is_target_copy(name)
         && !crate::substitution::InstanceAbstraction::is_abstract_key(name)
 }
@@ -953,13 +960,15 @@ pub fn override_operators(
     let replaced: Vec<(Arc<str>, Arc<str>)> = replaced
         .into_iter()
         .map(|(name, target)| {
-            match assigned
+            let value = assigned
                 .iter()
                 .rev()
                 .find(|(constant, _)| spec.constants.contains(&target) && *constant == target)
-            {
-                Some((_, value)) => {
-                    valued.push((name.clone(), value.clone()));
+                .map(|(_, value)| value.clone())
+                .or_else(|| standard_set(&spec, &target));
+            match value {
+                Some(value) => {
+                    valued.push((name.clone(), value));
                     let renamed = value_definition_name(&name);
                     (name, renamed)
                 }
@@ -1100,8 +1109,10 @@ fn show_replacements(overridden: &mut Spec) {
 
 /// Points each of `overrides` whose uses are in a module that sees another
 /// definition of the target's name at a copy of the target, which is the one the
-/// root sees: the module would take the name for the definition it sees. Returns
-/// the targets to copy.
+/// root sees: the module would take the name for the definition it sees. In a
+/// specification with a side effect every target without parameters is copied: TLC
+/// walks it as it is written where it replaces another, and uses its value elsewhere.
+/// Returns the targets to copy.
 fn separate_targets(
     spec: &Spec,
     view: &mut ModuleView,
@@ -1110,7 +1121,11 @@ fn separate_targets(
     let mut copied = BTreeSet::new();
     for replaced in overrides.values_mut().flatten() {
         let target = replaced.target.clone();
-        if spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target) {
+        let is_walked = spec.has_side_effect()
+            && (spec.definitions.get(&target)).is_some_and(|(params, _)| params.is_empty());
+        if is_walked
+            || spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target)
+        {
             replaced.target = target_copy_name(&target);
             copied.insert(target);
         }
@@ -1157,7 +1172,10 @@ fn restore_named_definitions(
     written.operator_overrides = uses_only;
     match spec_path {
         #[cfg(not(target_arch = "wasm32"))]
-        Some(spec_path) => crate::modules::merge_extended_declarations(&mut written, spec_path)?,
+        Some(spec_path) => {
+            let merge = crate::modules::MergeOf::WrittenRoot;
+            crate::modules::merge_declarations_as(&mut written, merge, spec_path)?
+        }
         _ => crate::scopes::separate_names(&mut written),
     }
     for name in restored {
@@ -1165,36 +1183,32 @@ fn restore_named_definitions(
             overridden
                 .definitions
                 .insert(name.clone(), definition.clone());
-            add_used_definitions(&name, &written, overridden);
+            let used = crate::eval::used_names(&definition.1).into_iter().collect();
+            add_used_parts(used, &written, overridden);
         }
     }
     Ok(())
 }
 
-/// Gives `overridden` the definitions that the one of `name` uses, directly or through others,
-/// and that only `written` has: the copies that its own merge made of an instanced module's.
-fn add_used_definitions(name: &Arc<str>, written: &Spec, overridden: &mut Spec) {
-    let mut pending = vec![name.clone()];
-    while let Some(user) = pending.pop() {
-        let Some((_, body)) = written.definitions.get(&user) else {
-            continue;
-        };
-        let used = std::cell::RefCell::new(BTreeSet::new());
-        crate::eval::visit_subexpressions(body, &|part| {
-            used.borrow_mut()
-                .extend(crate::eval::names_of(part).iter().cloned());
-            false
-        });
-        for copied in used.into_inner() {
-            if overridden.definitions.contains_key(&copied) {
-                continue;
-            }
-            if let Some(definition) = written.definitions.get(&copied) {
-                overridden
-                    .definitions
-                    .insert(copied.clone(), definition.clone());
-                pending.push(copied);
-            }
+/// Gives `spec` the definitions and named instances among `names`, and those that they use,
+/// directly or through others, that only `written`, another reading of it, has: the keys of
+/// what a merge copies from an instanced module are of that merge.
+pub(crate) fn add_used_parts(names: Vec<Arc<str>>, written: &Spec, spec: &mut Spec) {
+    let mut pending = names;
+    while let Some(used) = pending.pop() {
+        if let Some(definition) = written.definitions.get(&used)
+            && !spec.definitions.contains_key(&used)
+        {
+            pending.extend(crate::eval::used_names(&definition.1));
+            spec.definitions.insert(used.clone(), definition.clone());
+        }
+        let is_used = |instance: &&crate::ast::InstanceDecl| instance.alias.as_ref() == Some(&used);
+        if let Some(instance) = written.instances.iter().find(is_used)
+            && !spec.instances.iter().any(|instance| is_used(&instance))
+        {
+            let withs = instance.substitutions.iter();
+            pending.extend(withs.flat_map(|(_, with)| crate::eval::used_names(with)));
+            spec.instances.push(instance.clone());
         }
     }
 }
@@ -1245,8 +1259,8 @@ struct ScopedDirective {
 /// [`crate::parser::scoped_replacement_in`]). Of the directives that
 /// replace the same definition, a `<-` wins over a `=`, then the one whose `M`
 /// TLC processes last, as TLC applies them module by module, a module after
-/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M` does not define, is an error for
-/// `<-` and ignored for `=`, as in TLC.
+/// those it extends or instances, then the last in the cfg. An unknown `M`, or a `name` `M`
+/// does not define, is an error for `<-` and ignored for `=`, as in TLC.
 fn add_module_scoped(
     cfg: &TlcConfig,
     spec: &Spec,
@@ -1311,10 +1325,12 @@ fn add_module_scoped(
                 "{directive}: '{target}' must take as many arguments as '{name}' ({expected}), not {found}"
             ));
         }
-        let (target, value) = match (constant_value, substituted) {
-            (Some((_, value)), _) => {
+        let constant_value = constant_value.map(|(_, value)| value.clone());
+        let set = || standard_set(spec, substituted.unwrap_or(target));
+        let (target, value) = match (constant_value.or_else(set), substituted) {
+            (Some(value), _) => {
                 let definition = scoped_value_definition_name(name, home.as_ref());
-                let value = scoped_value(definition.clone(), expected, value.clone());
+                let value = scoped_value(definition.clone(), expected, value);
                 (definition, Some(value))
             }
             (None, Some(definition)) => (definition.clone(), None),
@@ -1552,6 +1568,7 @@ impl<'a> ModuleView<'a> {
         let mut capturing = nested_capturing(self.root, name);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(modules) = self.modules.as_mut() {
+            capturing.retain(|module| !modules.contains(module));
             capturing.extend(modules.capturing(name));
         }
         capturing.sort_by_key(|module| module.matches('!').count());
@@ -1706,9 +1723,8 @@ fn temporal_instances(spec: &Spec, checker_config: &CheckerConfig) -> InstanceDe
                 .iter()
                 .filter_map(|instance| {
                     let alias = instance.alias.clone()?;
-                    let missing = !resolved.contains_key(&alias)
-                        && !parameterized.contains_key(&alias)
-                        && !crate::stdlib::is_stdlib_module(&instance.module_name);
+                    let missing =
+                        !resolved.contains_key(&alias) && !parameterized.contains_key(&alias);
                     missing.then(|| {
                         let error =
                             crate::modules::ModuleError::NotFound(instance.module_name.clone());
@@ -1815,6 +1831,14 @@ fn set_of_numbers(name: &str) -> Option<Value> {
     }
 }
 
+/// The set that the cfg means by the replacement `name`: that of a standard module, if `spec`
+/// has no other meaning of the name.
+fn standard_set(spec: &Spec, name: &Arc<str>) -> Option<Value> {
+    let is_own = spec.constants.contains(name)
+        || cfg_definition(&spec.definitions, &spec.theorem_names, name).is_some();
+    set_of_numbers(name).filter(|_| !is_own)
+}
+
 /// Whether `name` is a built-in set that `spec` does not declare as a constant: a value for
 /// `Nat` or `Int` replaces the operator ([`override_operators`]) and one for `BOOLEAN` or
 /// `STRING` is ignored, as in TLC, so none of them is a value of a constant.
@@ -1824,6 +1848,18 @@ pub fn is_replaced_set(spec: &Spec, name: &str) -> bool {
             .constants
             .iter()
             .any(|constant| constant.as_ref() == name)
+}
+
+/// `spec` with `value` for the operator `name`, if [`override_operators`] gave it another one.
+pub fn with_operator_value(spec: &Spec, name: &str, value: &Value) -> Spec {
+    let mut spec = spec.clone();
+    if let Some((_, body)) = spec
+        .definitions
+        .get_mut(&value_definition_name(&name.into()))
+    {
+        *body = Arc::new(Expr::Lit(value.clone()));
+    }
+    spec
 }
 
 /// `spec` with the operators replaced that `cli_constants` give a value to, for a spec without

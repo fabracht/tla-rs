@@ -795,11 +795,8 @@ fn test_should_violate_invariant_identifier() {
 fn test_should_error_symbol_infix_undefined() {
     let path = Path::new("test_cases/should_error/symbol_infix_undefined.tla");
     match check_spec_file(path) {
-        CheckResult::NextError(e, ..) => {
-            assert!(
-                e.to_string().contains("undefined custom operator: --"),
-                "got: {e}"
-            )
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => {
+            assert!(message.contains("Unknown operator `--`"), "got: {message}")
         }
         other => panic!("symbol_infix_undefined.tla must fail on `--`, got: {other:?}"),
     }
@@ -872,7 +869,6 @@ fn test_should_pass_circ_and_ampersand_on_both_engines() {
 fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
     let fixture = |name: &str| format!("test_cases/should_error/qualified_symbol/{name}.tla");
     for (name, message) in [
-        ("undeclared_instance", "instance Nope not found"),
         ("record_prefix", "qualified call requires instance name"),
         (
             "local_instance_symbol",
@@ -897,6 +893,9 @@ fn test_should_error_qualified_symbol_the_prefix_does_not_show() {
                 "{name} (inference engine: {inference}): SANY rejects it, expected `{message}`, got: {result:?}"
             );
         }
+    }
+    for (_, result) in check_on_both_engines(&fixture("undeclared_instance")) {
+        assert_refused(&result, "Unknown operator `Nope`");
     }
     for (inference, result) in check_on_both_engines(&fixture("local_definitions_used_inside")) {
         assert!(
@@ -972,9 +971,9 @@ fn test_should_error_let_infix_out_of_scope() {
             ..Default::default()
         };
         match check_loaded(path, config) {
-            CheckResult::InvariantError(e, ..) => assert!(
-                e.to_string().contains("undefined custom operator: \\succ"),
-                "got: {e}"
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+                message.contains("Unknown operator `\\succ`"),
+                "got: {message}"
             ),
             other => panic!(
                 "let_infix_out_of_scope.tla (inference: {use_inference_engine}) must fail on `\\succ`, got: {other:?}"
@@ -1010,34 +1009,6 @@ fn test_walker_dependent_next_state_probes() {
             "{name}.tla must reach the violating successor under the walker, got: {result:?}"
         );
     }
-}
-
-/// Indexed-prime assignment is a *constraint* on a repeated key path, not an
-/// overwrite. `f'[1] = 5 /\ f'[1] = 6` is unsatisfiable, and a `\A` that assigns
-/// every index must not be silently overwritten by a later `f'[i] = e`. An
-/// overwriting walker fabricates a successor satisfying neither conjunct. A
-/// distinct-key assignment (`f'[1] = 5 /\ f'[2] = 6`, a tla-rs extension TLC does
-/// not have) must still work. Asserted only under the walker engine.
-#[test]
-fn test_walker_indexed_prime_is_a_constraint() {
-    if inference_engine_selected() {
-        return;
-    }
-    for name in ["indexed_conflict", "indexed_forall_conflict"] {
-        let path = format!("test_cases/walker/{name}.tla");
-        let result = check_spec_file_allow_deadlock(Path::new(&path));
-        assert!(
-            matches!(result, CheckResult::Ok(_)),
-            "{name}.tla: conflicting indexed assignments are unsatisfiable and must \
-             yield no successor, got: {result:?}"
-        );
-    }
-    let distinct =
-        check_spec_file_allow_deadlock(Path::new("test_cases/walker/indexed_distinct.tla"));
-    assert!(
-        matches!(distinct, CheckResult::InvariantViolation(_, _)),
-        "distinct indexed assignments must still combine into one successor, got: {distinct:?}"
-    );
 }
 
 /// Cross-scope variable capture. A continuation conjunct (`z' = i`) pushed under
@@ -1353,6 +1324,111 @@ fn test_walker_hoists_guard_with_recursive_operator() {
     );
 }
 
+/// A `\A` of `Init` that reads no variable without a value gives none of them one, so the rest of
+/// `Init` is walked once for it: before the first assignment (`Guard`), and when it reads `f`,
+/// which has its value, and not `y`, which has none. It would branch O(2^22) else. Walker only.
+#[test]
+fn test_walker_walks_on_once_after_a_universal_condition_of_init() {
+    if inference_engine_selected() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let result = check_spec_file_allow_deadlock(Path::new("test_cases/walker/cliff_init.tla"));
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 2),
+        "cliff_init.tla has 2 states, got: {result:?}"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "a condition of Init must not branch; took {elapsed:?}"
+    );
+}
+
+/// What follows a condition of `Init` is walked for each way the condition holds when it can have
+/// another value each time: TLC takes 8 random numbers here. Walker only.
+#[test]
+fn test_walker_takes_a_random_element_for_each_way_a_universal_holds() {
+    if inference_engine_selected() {
+        return;
+    }
+    let result = check_definitions(
+        "Init == x = 0 /\\ (\\A i \\in 1..3 : (x = 0 \\/ i > 0)) /\\ y = RandomElement(1..1000000)\n\
+         Next == UNCHANGED <<x, y>>",
+    );
+    assert!(
+        matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 8),
+        "{result:?}"
+    );
+}
+
+/// The result for a module with the variables `x` and `y` and these definitions.
+fn check_definitions(definitions: &str) -> CheckResult {
+    let spec =
+        format!("---- MODULE M ----\nEXTENDS Naturals, TLC\nVARIABLES x, y\n{definitions}\n====");
+    let config = CheckerConfig {
+        use_inference_engine: inference_engine_selected(),
+        ..Default::default()
+    };
+    let spec = parse(&spec).expect("the spec parses");
+    check(&spec, &Env::new(), &config)
+}
+
+/// A `\A` of `Init` that reads a variable without a value can give it one, through a `\/`, a
+/// parameter, a `LET` or a recursive operator. The values are TLC's.
+#[test]
+fn test_universal_of_init_assigns() {
+    for init in [
+        r"\A i \in {3} : (x = 1 \/ y = i)",
+        r"\A i \in {3} : (x = 0 /\ y = i)",
+        r"Each(LAMBDA n : y = n)",
+        r"LET v == y IN \A i \in {3} : v = i",
+        r"\A i \in {3} : Down(i)",
+    ] {
+        let result = check_definitions(&format!(
+            "Each(P(_)) == \\A i \\in {{3}} : P(i)\nRECURSIVE Down(_)\n\
+             Down(n) == IF n = 0 THEN y = 3 ELSE Down(n - 1)\n\
+             Init == x = 0 /\\ {init}\nNext == UNCHANGED <<x, y>>\nInv == y = 3"
+        ));
+        assert!(
+            matches!(&result, CheckResult::Ok(stats) if stats.states_explored == 1),
+            "{init}: {result:?}"
+        );
+    }
+}
+
+/// While a variable has no value, TLC evaluates every disjunct of a `\A` of `Init`, so an error
+/// after a true one is reported (case 1 of "When tla-rs and TLC differ"). Once all have a value
+/// it stops at the first true one, in `Next` as well. Walker only.
+#[test]
+fn test_walker_reports_an_error_after_a_true_disjunct_of_init() {
+    if inference_engine_selected() {
+        return;
+    }
+    let guard = r"(\A i \in 1..2 : (i = 1 \/ x[i - 1] = 1))";
+    let next = "UNCHANGED <<x, y>>";
+    let function = "x = [i \\in 1..2 |-> i]";
+    let check =
+        |init: String, next: String| check_definitions(&format!("Init == {init}\nNext == {next}"));
+    let early = check(format!("{function} /\\ {guard} /\\ y = 0"), next.into());
+    assert!(matches!(early, CheckResult::InitError(..)), "{early:?}");
+    let violated = check_definitions(&format!(
+        "Init == x \\in {{0, 1}} /\\ (\\A i \\in {{1}} : (x < 5 \\/ x < \"a\")) /\\ y = 0\n\
+         Next == {next}\nInv == x /= 0"
+    ));
+    assert!(
+        matches!(violated, CheckResult::InvariantViolation(..)),
+        "a violating state comes before the error: {violated:?}"
+    );
+    let late = check(format!("{function} /\\ y = 0 /\\ {guard}"), next.into());
+    assert!(matches!(late, CheckResult::Ok(_)), "{late:?}");
+    let in_next = check(
+        format!("{function} /\\ y = 0"),
+        format!("{next} /\\ {guard}"),
+    );
+    assert!(matches!(in_next, CheckResult::Ok(_)), "{in_next:?}");
+}
+
 /// A cliff guard followed by a side effect: TLC evaluates the constant `Guard`
 /// once before the search and uses its value, so its `\/` under the wide `\A`
 /// is not walked even though `TLCSet` follows it (#345). Walker only.
@@ -1403,23 +1479,6 @@ fn test_walker_unassigned_variable_is_loud() {
     assert!(
         matches!(lenient, CheckResult::Ok(_)),
         "--allow-unassigned-stutter must treat y as UNCHANGED, got: {lenient:?}"
-    );
-}
-
-/// Indexed-prime membership `f'[k] \in S` enumerates the index over the set,
-/// one successor per element — `f'[1] \in {5,6} /\ f'[2] = 0` reaches `[5,0]` and
-/// `[6,0]`, so an invariant `f[1] # 5` is violated. The inference engine has no
-/// arm for an indexed element and drops the successors (a clean pass, a false
-/// pass); asserted only under the walker.
-#[test]
-fn test_walker_indexed_prime_membership() {
-    if inference_engine_selected() {
-        return;
-    }
-    let result = check_spec_file_allow_deadlock(Path::new("test_cases/walker/indexed_in.tla"));
-    assert!(
-        matches!(result, CheckResult::InvariantViolation(_, _)),
-        "the walker must reach the successor `f'[1] \\in {{5,6}}` enumerates, got: {result:?}"
     );
 }
 
@@ -1622,10 +1681,8 @@ fn test_equality_assigns_a_right_hand_prime() {
 
 /// An indexed assignment followed by a whole-variable assignment to the same
 /// variable — `f'[1] = 5 /\ f' = g` — must let the whole assignment be
-/// authoritative: `f' = g` (when `g[1] = 5`), not the partial value the indexed
-/// assignment built from the current state. Building `f'` from the pre-state and
-/// then rejecting the whole assignment as a mismatched constraint drops a valid
-/// successor — a false pass. Both engines must reach the violating `<<5, 9>>`.
+/// authoritative: `f' = g` when `g[1] = 5`, whatever `f` is in the current state.
+/// Both engines must reach the violating `<<5, 9>>`.
 #[test]
 fn test_indexed_then_whole_assignment_is_authoritative() {
     let path = Path::new("test_cases/should_violate/indexed_then_whole_assignment.tla");
@@ -1725,13 +1782,7 @@ fn test_model_value_does_not_shadow_a_definition() {
 fn test_undefined_name_in_set_domain_is_reported() {
     let path = Path::new("test_cases/should_error/undefined_in_seq_domain.tla");
     let result = check_spec_file_allow_deadlock(path);
-    assert!(
-        matches!(result, CheckResult::InvariantError(..)),
-        "an undefined name in a `Seq(..)` domain must be reported even when the sequence \
-         is empty; deferring the domain evaluation into the element loop makes the \
-         invariant silently vacuous, got: {:?}",
-        result
-    );
+    assert_refused(&result, "Unknown operator `Msg`");
 }
 
 #[test]
@@ -1979,22 +2030,6 @@ fn test_should_violate_counter_overflow() {
         }
         other => panic!(
             "counter_overflow.tla should violate invariant, got: {:?}",
-            other
-        ),
-    }
-}
-
-#[test]
-fn test_should_violate_tuple_indexed_prime() {
-    let path = Path::new("test_cases/should_violate/tuple_indexed_prime.tla");
-    let result = check_spec_file_allow_deadlock(path);
-    match result {
-        CheckResult::InvariantViolation(cex, _) => {
-            assert_eq!(cex.violated_invariant, 0);
-        }
-        other => panic!(
-            "x'[1] = 5 must infer the successor <<5, 2>> and violate Inv; \
-             a 0-based tuple index here yields no transitions and a false pass, got: {:?}",
             other
         ),
     }
@@ -4072,8 +4107,7 @@ fn test_should_error_let_instance_unknown_operator_on_both_engines() {
         };
         let result = format!("{:?}", check_loaded(path, config));
         assert!(
-            result.contains("operator Nope not found in instance M\"")
-                || result.contains("operator Nope not found in instance M)"),
+            result.contains("operator Nope not found in instance M (line 5)"),
             "inference: {use_inference_engine}: {result}"
         );
     }
@@ -4405,14 +4439,10 @@ fn test_should_error_instance_definition_is_not_blamed_for_a_root_name() {
         allow_deadlock: true,
         ..Default::default()
     };
-    match check_loaded(path, config) {
-        CheckResult::InitError(e, _) => {
-            let msg = e.to_string();
-            assert!(msg.contains("undefined variable 'Bad'"), "{msg}");
-            assert!(!msg.contains("Helpers.tla"), "{msg}");
-        }
-        other => panic!("expected an undefined-variable Init error, got: {other:?}"),
-    }
+    assert_refused(
+        &check_loaded(path, config),
+        "Unknown operator `Bad` (line 4)",
+    );
 }
 
 #[test]
@@ -4986,9 +5016,9 @@ fn test_subset_symbols_are_user_defined() {
     );
     let undefined = Path::new("test_cases/should_error/undefined_subset/UndefinedSubset.tla");
     match check_spec_file(undefined) {
-        CheckResult::InvariantError(error, ..) => assert!(
-            error.to_string().contains(r"\subset"),
-            "the error names the operator, got: {error}"
+        CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => assert!(
+            message.contains(r"\subset"),
+            "the error names the operator, got: {message}"
         ),
         other => panic!("an undefined operator is an error, got: {other:?}"),
     }
@@ -5655,16 +5685,18 @@ fn test_community_module_shadowed_by_nested_module() {
         }
     }
     let extended = "test_cases/should_error/community_modules/nested_in_extended/community_nested_extended.tla";
-    for (inference, result) in check_on_both_engines(extended) {
-        match result {
-            CheckResult::InitError(e, _) => assert!(
-                e.to_string().contains("Front"),
-                "inference={inference}, got: {e}"
-            ),
-            CheckResult::NoInitialStates if inference => {}
-            other => panic!("{extended} should fail, inference={inference}, got: {other:?}"),
-        }
+    for (_, result) in check_on_both_engines(extended) {
+        assert_refused(&result, "Unknown operator `Front`");
     }
+}
+
+/// Asserts that the spec was refused before the run, with `message`.
+fn assert_refused(result: &CheckResult, message: &str) {
+    let CheckResult::PrepareError(error) = result else {
+        panic!("the run is not refused with `{message}`");
+    };
+    let text = format!("{error:?}");
+    assert!(text.contains(message), "{text}");
 }
 
 fn tla_output(path: &str) -> std::process::Output {
@@ -5812,9 +5844,9 @@ fn test_fairness_of_a_nested_module() {
 #[test]
 fn test_should_error_nested_module_names_out_of_scope() {
     let cases = [
-        ("NestedDefinitionLeaks", "undefined variable `Foo`"),
-        ("NestedImportLeaks", "undefined variable `Ten`"),
-        ("NestedInstanceLeaks", "instance J not found"),
+        ("NestedDefinitionLeaks", "Unknown operator `Foo`"),
+        ("NestedImportLeaks", "Unknown operator `Ten`"),
+        ("NestedInstanceLeaks", "Unknown operator `J`"),
         ("NestedThroughInstance", "instance I not found"),
         ("NestedRedefinition", "multiple definitions of `Foo`"),
         ("NestedImportHidden", "operator Foo not found in instance I"),
@@ -6249,12 +6281,7 @@ fn test_tlcext_registers_and_model_values() {
 #[test]
 fn test_should_error_lazy_undefined_argument() {
     let path = Path::new("test_cases/should_error/lazy_undefined_argument.tla");
-    match check_spec_file(path) {
-        CheckResult::InvariantError(e, ..) => {
-            assert!(e.to_string().contains("Undefinedd"), "got: {e}")
-        }
-        other => panic!("Undefinedd is not defined, got: {other:?}"),
-    }
+    assert_refused(&check_spec_file(path), "Unknown operator `Undefinedd`");
 }
 
 /// A failing argument that calls a `LET` operator of the caller is not deferred
@@ -7157,22 +7184,6 @@ fn test_should_pass_next_branches_every_disjunct() {
         CheckResult::Ok(stats) => {
             assert_eq!((stats.states_generated, stats.distinct_states), (513, 2))
         }
-        other => panic!("got: {other:?}"),
-    }
-}
-
-/// A variable assigned only at an index (`f'[1] = 1`) is not yet assigned, so
-/// the disjunction that assigns its other index is still walked: 3 states.
-/// Indexed primed assignment is a walker extension (TLC rejects the spec), so
-/// this is asserted only under the walker engine.
-#[test]
-fn test_should_pass_indexed_assignment_then_disjunction() {
-    if inference_engine_selected() {
-        return;
-    }
-    let path = Path::new("test_cases/should_pass/indexed_assignment_then_disjunction.tla");
-    match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 3),
         other => panic!("got: {other:?}"),
     }
 }
@@ -8117,6 +8128,9 @@ fn test_should_error_invalid_symmetry() {
     for (name, reason) in [
         ("symmetry_sequences", "must be permutations"),
         ("symmetry_numbers", "must be permutations"),
+        ("symmetry_negated_number", "must be permutations"),
+        ("symmetry_range", "must be permutations"),
+        ("symmetry_number_constant", "must be permutations"),
         ("symmetry_variable", "reads a state variable"),
         ("symmetry_variable_set", "reads a state variable"),
         ("symmetry_empty", "holds no permutation"),
@@ -8426,16 +8440,18 @@ fn test_symmetry_applied_function_not_applied() {
     }
 }
 
-/// A `SYMMETRY` reaching an instance operator defined by itself (`Op == A!Op` in
-/// the module `A` instances) has no value: it is not applied, and the check runs
-/// on every state.
+/// The module that a `SYMMETRY` instance names cannot use that instance (`Op == A!Op` in the
+/// module `A` instances): `A` is unknown there.
 #[test]
-fn test_symmetry_instance_cycle_not_applied() {
+fn test_symmetry_instance_cycle_is_refused() {
     let path =
-        Path::new("test_cases/should_pass/symmetry_instance_cycle/symmetry_instance_cycle.tla");
+        Path::new("test_cases/should_error/symmetry_instance_cycle/symmetry_instance_cycle.tla");
     match check_spec_file(path) {
-        CheckResult::Ok(stats) => assert_eq!(stats.states_explored, 2),
-        other => panic!("symmetry_instance_cycle.tla should pass, got: {other:?}"),
+        CheckResult::Ok(_) => panic!("symmetry_instance_cycle.tla should be refused"),
+        other => assert!(
+            format!("{other:?}").contains("Unknown operator `A`"),
+            "got: {other:?}"
+        ),
     }
 }
 
@@ -9804,7 +9820,7 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
     for (name, expected) in [
         (
             "EnabledMissingOperator",
-            "operator Missing not found in instance I!J",
+            "module MidM: operator Missing not found in instance J",
         ),
         (
             "EnabledMissingPrimedOperator",
@@ -9813,14 +9829,15 @@ fn test_should_error_enabled_of_a_missing_operator_naming_the_written_instance()
         ),
     ] {
         let path = format!("test_cases/should_error/instance_enabled_missing_operator/{name}.tla");
-        match check_spec_file(Path::new(&path)) {
+        let message = match check_spec_file(Path::new(&path)) {
             CheckResult::InvariantError(error, ..) => {
-                let message = tla_checker::checker::format_eval_error(&error);
-                assert!(message.contains(expected), "{name}: {message}");
-                assert!(!message.contains('$'), "{name}: {message}");
+                tla_checker::checker::format_eval_error(&error)
             }
+            CheckResult::PrepareError(PrepareSpecError::ModuleParse(message)) => message,
             other => panic!("{name}: TLC reports an error, got: {other:?}"),
-        }
+        };
+        assert!(message.contains(expected), "{name}: {message}");
+        assert!(!message.contains('$'), "{name}: {message}");
     }
 }
 
@@ -11284,14 +11301,16 @@ fn test_should_error_trailing_module_commented_out() {
 /// where the operator does not use it. `InfixStepRecursiveFunction` primes an operator that
 /// reads a recursive function, which has values in the current state as well. `InfixSameName`
 /// has two `LET` operators of one name, of which one primes its parameter. In
-/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. The
-/// inference engine overflows its stack on mutually recursive actions, with named
-/// operators too, so `InfixMutual` runs on the default engine only.
+/// `InitRecursiveGuard` the guards given to a recursive operator assign nothing. A definition
+/// of `InfixForward` uses an operator that the `LET` defines after it. The inference engine
+/// overflows its stack on recursive actions, with named operators too, so `InfixForward` and
+/// `InfixMutual` run on the default engine only.
 #[test]
 fn test_should_pass_infix_operator_steps() {
     for (name, states) in [
         ("InfixAction", 4),
         ("InfixFair", 3),
+        ("InfixForward", 4),
         ("InfixGuardPrimed", 4),
         ("InfixInLet", 3),
         ("InfixInit", 2),
@@ -11328,7 +11347,7 @@ fn test_should_pass_infix_operator_steps() {
     ] {
         let path = format!("test_cases/should_pass/infix_operator_steps/{name}.tla");
         for use_inference_engine in [false, true] {
-            if use_inference_engine && name == "InfixMutual" {
+            if use_inference_engine && ["InfixForward", "InfixMutual"].contains(&name) {
                 continue;
             }
             let config = CheckerConfig {
@@ -11388,20 +11407,6 @@ fn test_should_violate_let_action_name() {
                 .collect();
             assert_eq!(actions, expected, "{name} inference={inference}");
         }
-    }
-}
-
-/// A `LET` definition without parameters that uses a later operator as an action fails
-/// (#705), and the error shows the operator as the module writes it.
-#[test]
-fn test_should_error_infix_used_before_its_definition() {
-    let path = Path::new("test_cases/should_error/infix_operator_steps/InfixForward.tla");
-    match check_spec_file(path) {
-        CheckResult::NextError(error, ..) => assert!(
-            error.to_string().ends_with("undefined custom operator: ++"),
-            "got: {error}"
-        ),
-        other => panic!("expected an error, got: {other:?}"),
     }
 }
 

@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::ast::Expr;
+use crate::ast::{Expr, InstanceDecl};
 use crate::eval::{Definitions, STACK_GROWTH, STACK_RED_ZONE, mentions};
 
 /// A `$`-suffixed name derived from `base` that no `clashes` predicate rejects.
@@ -18,13 +18,26 @@ pub(crate) fn fresh_name(base: &Arc<str>, clashes: impl Fn(&Arc<str>) -> bool) -
     }
 }
 
-/// Whether `expr` names `operator`, directly or through the definitions of `scope`.
+/// Whether `expr` names `operator`, directly, in what it primes or through the definitions of
+/// `scope`.
 fn reaches_operator(expr: &Expr, operator: &Arc<str>, scope: &Definitions) -> bool {
-    crate::eval::refers_through_definitions(
-        expr,
-        scope,
-        &|e| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator),
-    )
+    let names = |e: &Expr| matches!(e, Expr::Var(name) | Expr::FnCall(name, _) if name == operator);
+    let through = |e: &Expr| crate::eval::refers_through_definitions(e, scope, &names);
+    let primes = |e: &Expr| matches!(e, Expr::Prime(name) if name == operator || through(&Expr::Var(name.clone())));
+    mentions(expr, operator)
+        || through(expr)
+        || crate::eval::refers_through_definitions(expr, scope, &primes)
+}
+
+/// Whether `expr` names `operator`, directly or in what it primes, and not another of the
+/// same name that is defined inside `expr`.
+pub(crate) fn uses_operator(expr: &Expr, operator: &Arc<str>) -> bool {
+    mentions(expr, operator)
+        || crate::eval::visit_subexpressions(expr, &|part| match part {
+            Expr::Prime(name) => name == operator,
+            Expr::Unchanged(names) => names.contains(operator),
+            _ => false,
+        })
 }
 
 /// Whether a `LET` operator's `name` is an identifier, which [`reaches_operator`] finds,
@@ -56,6 +69,9 @@ enum Binders {
     /// Each by a name of its own: the name as written and how many binders are around it,
     /// counted from the number here, so no binder has the name of one it is inside of.
     Distinct(usize),
+    /// Each by the number alone of the name of [`Binders::Distinct`], so that expressions that
+    /// differ in the names of their binders are equal.
+    Numbered(usize),
     /// Each by the name `written` gives for it, unless one of the binders `around`, given by
     /// the name before and after, has it and is used inside.
     Written {
@@ -194,19 +210,23 @@ fn names_for(names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     NAMING.with(|cell| new_names(&cell.borrow().binders, names, inside))
 }
 
+/// `names` with the numbers from `level` on behind what `kept` leaves of each.
+fn numbered(names: &[Arc<str>], level: usize, kept: fn(&str) -> &str) -> Vec<Arc<str>> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| match is_exchangeable(name) {
+            true => name_at_level(kept(name), level + index),
+            false => name.clone(),
+        })
+        .collect()
+}
+
 fn new_names(binders: &Binders, names: &[Arc<str>], inside: &[&Expr]) -> Option<Vec<Arc<str>>> {
     match binders {
         Binders::Kept => crate::primed_bindings::names_avoiding_capture(names),
-        Binders::Distinct(level) => Some(
-            names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| match is_exchangeable(name) {
-                    true => name_at_level(name_without_level(name), level + index),
-                    false => name.clone(),
-                })
-                .collect(),
-        ),
+        Binders::Distinct(level) => Some(numbered(names, *level, name_without_level)),
+        Binders::Numbered(level) => Some(numbered(names, *level, |_| "")),
         Binders::Written { written, around } => Some(
             names
                 .iter()
@@ -239,23 +259,135 @@ pub(crate) fn has_let_instance() -> bool {
     HAS_LET_INSTANCE.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Whether `expr` primes a use of an instance a `LET` declares, `(M!Op)'`.
+fn primes_let_instance(expr: &Expr) -> bool {
+    crate::eval::visit_subexpressions(expr, &|part| {
+        matches!(part, Expr::Let(name, operand, _) if name.as_ref() == PRIMED
+            && uses_let_instance(operand))
+    })
+}
+
 /// Whether `expr` uses an instance a `LET` declares, also in the body of a `LET` operator.
 pub(crate) fn uses_let_instance(expr: &Expr) -> bool {
     has_let_instance() && crate::eval::visit_subexpressions(expr, &crate::eval::names_let_instance)
+}
+
+/// The definitions around the part that [`with_definitions`] is at, without those of the
+/// `LET`s in it when they are complete.
+struct Around {
+    definitions: Named,
+    is_complete: bool,
+}
+
+thread_local! {
+    static DEFINED: std::cell::RefCell<Option<Around>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `body`, whose binders each have a name of their own, with the definitions of its `LET`s
+/// also inside the parts that are evaluated in the next state and use an instance a `LET`
+/// declares: `LET y == x IN (M!Op)'` becomes `LET y == x IN (LET y == x IN M!Op)'`. The
+/// instance reads `y` by its name, and what the outer `LET` binds it to is of the current
+/// state.
+pub(crate) fn defined_in_next_state(body: &Expr) -> Expr {
+    let around = Around {
+        definitions: Vec::new(),
+        is_complete: false,
+    };
+    with_definitions(around, body)
+}
+
+/// `body`, the text of an operator that `arguments` are given to, with these also inside the
+/// parts that are evaluated in the next state and use an instance a `LET` declares, apart from
+/// one that primes something, whose value is that of the next state.
+fn arguments_in_next_state(arguments: &[(Arc<str>, Expr)], body: &Expr) -> Expr {
+    let is_of_state = |(_, argument): &&(Arc<str>, Expr)| {
+        !crate::eval::holds_prime(argument, &Definitions::new())
+    };
+    let around = Around {
+        definitions: arguments.iter().filter(is_of_state).cloned().collect(),
+        is_complete: true,
+    };
+    with_definitions(around, body)
+}
+
+fn with_definitions(around: Around, body: &Expr) -> Expr {
+    let outer = DEFINED.with(|cell| cell.replace(Some(around)));
+    let defined = substitute_expr(body, &[]);
+    DEFINED.with(|cell| cell.replace(outer));
+    defined
+}
+
+fn is_defining_in_next_state() -> bool {
+    DEFINED.with(|cell| cell.borrow().is_some())
+}
+
+/// `body` run inside `LET name == binding`.
+fn inside_definition<T>(name: &Arc<str>, binding: &Expr, body: impl FnOnce() -> T) -> T {
+    let is_added = DEFINED.with(|cell| match &mut *cell.borrow_mut() {
+        Some(around)
+            if !around.is_complete
+                && name.as_ref() != PRIMED
+                && !crate::eval::holds_prime(binding, &Definitions::new()) =>
+        {
+            around.definitions.push((name.clone(), binding.clone()));
+            true
+        }
+        _ => false,
+    });
+    let result = body();
+    if is_added {
+        DEFINED.with(|cell| {
+            let mut around = cell.borrow_mut();
+            around.as_mut().and_then(|around| around.definitions.pop())
+        });
+    }
+    result
+}
+
+/// `operand`, evaluated in the next state, inside the definitions around it that it can read;
+/// `None` if it uses no instance that a `LET` declares.
+fn with_definitions_around(operand: &Expr) -> Option<Expr> {
+    DEFINED.with(|cell| {
+        let defined = cell.borrow();
+        let inside = defined.as_ref()?.definitions.iter().rev().fold(
+            operand.clone(),
+            |inside, (name, binding)| match uses_let_instance(&inside)
+                || uses_operator(&inside, name)
+            {
+                true => Expr::Let(name.clone(), Box::new(binding.clone()), Box::new(inside)),
+                false => inside,
+            },
+        );
+        uses_let_instance(&inside).then_some(inside)
+    })
+}
+
+/// Whether `name` is an operator or function of a `LET` around the part that
+/// [`defined_in_next_state`] is at.
+fn is_defined_around(name: &Arc<str>) -> bool {
+    DEFINED.with(|cell| {
+        let defined = cell.borrow();
+        let mut definitions = defined.iter().flat_map(|around| &around.definitions);
+        definitions.any(|(defined, binding)| {
+            let is_operator = matches!(binding, Expr::FnDef(..))
+                || crate::eval::parameterized_let_op(binding).is_some();
+            defined == name && is_operator
+        })
+    })
 }
 
 /// `body` run inside the binders of `names`, whose names from [`names_for`] are `new`.
 fn inside_binders<T>(names: &[Arc<str>], new: &[Arc<str>], body: impl FnOnce() -> T) -> T {
     let enter = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
-        Binders::Distinct(level) => *level += names.len(),
+        Binders::Distinct(level) | Binders::Numbered(level) => *level += names.len(),
         Binders::Written { around, .. } => {
             around.extend(names.iter().cloned().zip(new.iter().cloned()));
         }
     };
     let leave = |cell: &std::cell::RefCell<Naming>| match &mut cell.borrow_mut().binders {
         Binders::Kept | Binders::Separate(_) | Binders::Owned(_) => {}
-        Binders::Distinct(level) => *level -= names.len(),
+        Binders::Distinct(level) | Binders::Numbered(level) => *level -= names.len(),
         Binders::Written { around, .. } => around.truncate(around.len() - names.len()),
     };
     NAMING.with(enter);
@@ -303,6 +435,14 @@ pub(crate) fn with_distinct_binders(
 ) -> (Vec<Arc<str>>, Expr) {
     naming_binders(Binders::Distinct(level), || {
         substitute_operator(params, body, subs)
+    })
+}
+
+/// The operator `params` `body` with each of its parameters, binders and `LET` operators named by
+/// how many are around it: two operators that differ only in these names become equal.
+pub(crate) fn with_numbered_binders(params: &[Arc<str>], body: &Expr) -> (Vec<Arc<str>>, Expr) {
+    naming_binders(Binders::Numbered(0), || {
+        substitute_operator(params, body, &[])
     })
 }
 
@@ -389,10 +529,15 @@ pub(crate) fn called(
         .collect();
     let level = crate::eval::highest_level_inside(&renamed).max(level);
     let called = with_distinct_binders(&[], &renamed, &subs, level).1;
-    let bound = read
+    let bound: Named = read
         .into_iter()
-        .map(|(_, new, value)| (new, let_binding(&value)));
-    (called, bound.collect())
+        .map(|(_, new, value)| (new, let_binding(&value)))
+        .collect();
+    let called = match !bound.is_empty() && primes_let_instance(&called) {
+        true => arguments_in_next_state(&bound, &called),
+        false => called,
+    };
+    (called, bound)
 }
 
 /// Whether a call only replaces names in `expr`, its operator or an argument, with nothing to
@@ -591,6 +736,22 @@ pub(crate) fn names_given_to_instance(alias: &str) -> impl Iterator<Item = &str>
 /// The alias `alias` as declared, without what tells a copy apart.
 pub(crate) fn instance_without_renames(alias: &str) -> &str {
     alias.split_once(RENAMED).map_or(alias, |(base, _)| base)
+}
+
+/// The names `expr` reads, a copy of a `LET` instance also the names it is given.
+pub(crate) fn names_read_by(expr: &Expr) -> BTreeSet<Arc<str>> {
+    crate::eval::used_names(expr)
+        .into_iter()
+        .flat_map(|name| {
+            let given = names_given_to_instance(&name).map(Arc::from);
+            let written = instance_without_renames(&name);
+            let written: Arc<str> = written.into();
+            given
+                .chain([written])
+                .chain([name.clone()])
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The alias of the instance a `LET` declares that the path `alias` starts from in the text
@@ -920,25 +1081,100 @@ pub(crate) fn are_defined_together(name: &str, other: &str) -> bool {
     id(name).is_some_and(|own| id(other) == Some(own))
 }
 
-/// The definitions of a `LET` with a new name for each operator of `recursive` when one is
-/// used before it is defined; `id` tells the `LET`s of a module apart.
+/// `binding`, of a `LET` name, as an operator: it is evaluated where the name is used, with the
+/// names that are defined there and in the state that is read there.
+pub(crate) fn evaluated_where_used(binding: Expr) -> Expr {
+    let is_defined =
+        matches!(binding, Expr::FnDef(..)) || crate::eval::parameterized_let_op(&binding).is_some();
+    match is_defined {
+        true => binding,
+        false => Expr::Let(
+            "_params".into(),
+            Box::new(Expr::TupleLit(Vec::new())),
+            Box::new(binding),
+        ),
+    }
+}
+
+/// Names, each with the expression it is bound to or replaced by.
+type Named = Vec<(Arc<str>, Expr)>;
+
+/// The definitions of a `LET` with each one after those it uses, as `uses` tells, and
+/// otherwise in the order they are written. A value that uses itself, directly or through
+/// others, is an operator: it is evaluated where it is used.
+fn after_what_they_use(bindings: Named, uses: &dyn Fn(&Expr, &Arc<str>) -> bool) -> Named {
+    let used: Vec<Vec<usize>> = bindings
+        .iter()
+        .map(|(_, binding)| {
+            let is_used = |(index, (name, _)): (usize, &(Arc<str>, Expr))| {
+                uses(binding, name).then_some(index)
+            };
+            bindings.iter().enumerate().filter_map(is_used).collect()
+        })
+        .collect();
+    let reached: Vec<BTreeSet<usize>> = (0..bindings.len())
+        .map(|index| {
+            let mut reached = BTreeSet::new();
+            let mut pending = used[index].clone();
+            while let Some(next) = pending.pop() {
+                if reached.insert(next) {
+                    pending.extend(&used[next]);
+                }
+            }
+            reached
+        })
+        .collect();
+    let mut order: Vec<usize> = Vec::with_capacity(bindings.len());
+    for index in 0..bindings.len() {
+        let is_before = |other: &usize| !reached[*other].contains(&index);
+        let mut group: Vec<usize> = reached[index].iter().copied().filter(is_before).collect();
+        group.sort_by_key(|other| (reached[*other].len(), *other));
+        group.push(index);
+        for next in group {
+            if !order.contains(&next) {
+                order.push(next);
+            }
+        }
+    }
+    let mut bindings: Vec<Option<(Arc<str>, Expr)>> = bindings.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|index| {
+            let (name, binding) = bindings[index].take()?;
+            let binding = match reached[index].contains(&index) {
+                true => evaluated_where_used(binding),
+                false => binding,
+            };
+            Some((name, binding))
+        })
+        .collect()
+}
+
+/// The definitions and body of a `LET` with a new name for each operator of `recursive` when
+/// one is used before it is defined, and what replaces the names; `id` tells the `LET`s of a
+/// module apart, and `uses` whether an expression uses a name.
 pub(crate) fn naming_forward_uses(
-    bindings: Vec<(Arc<str>, Expr)>,
+    bindings: Named,
     body: Expr,
     recursive: &[Arc<str>],
     id: usize,
-) -> (Vec<(Arc<str>, Expr)>, Expr) {
+    uses: &dyn Fn(&Expr, &Arc<str>) -> bool,
+) -> (Named, Expr, Named) {
+    let bindings = match recursive.is_empty() {
+        true => bindings,
+        false => after_what_they_use(bindings, uses),
+    };
     let is_operator = |binding: &Expr| crate::eval::parameterized_let_op(binding).is_some();
     let forward = bindings.iter().enumerate().any(|(index, (_, earlier))| {
         bindings[index + 1..].iter().any(|(name, later)| {
-            recursive.contains(name) && is_operator(later) && mentions(earlier, name)
+            recursive.contains(name) && is_operator(later) && uses(earlier, name)
         })
     });
     if !forward {
-        return (bindings, body);
+        return (bindings, body, Vec::new());
     }
     let named = |name: &Arc<str>| -> Arc<str> { format!("{name}{FORWARD}{id}").into() };
-    let renames: Vec<(Arc<str>, Expr)> = bindings
+    let renames: Named = bindings
         .iter()
         .filter(|(name, binding)| recursive.contains(name) && is_operator(binding))
         .map(|(name, _)| (name.clone(), Expr::Var(named(name))))
@@ -952,7 +1188,7 @@ pub(crate) fn naming_forward_uses(
             (if renamed { named(&name) } else { name }, binding)
         })
         .collect();
-    (bindings, body)
+    (bindings, body, renames)
 }
 
 /// The operators of the `LET`s `expr` starts with that the definition of the first, `name`,
@@ -1031,6 +1267,7 @@ fn let_operator(
     let new_binding = match substitute_expr(binding, subs) {
         Expr::Let(params, arguments, operand) if name.as_ref() == PRIMED => {
             let operand = crate::primed_bindings::primed_operand(*operand);
+            let operand = with_definitions_around(&operand).unwrap_or(operand);
             Expr::Let(params, arguments, Box::new(operand))
         }
         other => crate::primed_bindings::primed_definition(new_name, body, other),
@@ -1042,7 +1279,9 @@ fn let_operator(
         new_binding: &new_binding,
     };
     let new_body = crate::primed_bindings::inside_operator(&definition, new_name, || {
-        substitute_let_body(body, subs, defined)
+        inside_definition(new_name, &new_binding, || {
+            substitute_let_body(body, subs, defined)
+        })
     });
     Expr::Let(new_name.clone(), Box::new(new_binding), Box::new(new_body))
 }
@@ -1276,11 +1515,13 @@ pub struct InstanceAbstraction {
     renames: Vec<(Arc<str>, Expr)>,
     expands_fairness: bool,
     bound: Vec<Arc<str>>,
+    used_by_instances: bool,
 }
 
 /// `subs` applied to [`Expr::InstanceEnabled`], which binds the names of its
 /// `bindings` in `action`: a substitution of one of them does not reach the
-/// action, and one whose replacement uses one of them renames it first.
+/// action, and one that the action uses and whose replacement uses one of them renames it
+/// first. The definitions the action uses read these names too, so nothing else renames them.
 fn substitute_instance_enabled(
     bindings: &[(Arc<str>, Expr)],
     action: &Expr,
@@ -1291,10 +1532,15 @@ fn substitute_instance_enabled(
         .filter(|(target, _)| !bindings.iter().any(|(name, _)| name == target))
         .cloned()
         .collect();
+    let read = names_read_by(action);
+    let captured = |name: &Arc<str>| {
+        free.iter()
+            .any(|(target, repl)| read.contains(target) && mentions(repl, name))
+    };
     let mut action = action.clone();
     let mut names = Vec::with_capacity(bindings.len());
     for (name, _) in bindings {
-        if !free.iter().any(|(_, repl)| mentions(repl, name)) {
+        if !captured(name) {
             names.push(name.clone());
             continue;
         }
@@ -1316,7 +1562,7 @@ fn substitute_instance_enabled(
 }
 
 /// Whether `expr` is a name or a tuple of names, as the body of `vars == <<x, y>>`.
-fn is_variable_tuple(expr: &Expr) -> bool {
+pub(crate) fn is_variable_tuple(expr: &Expr) -> bool {
     match expr {
         Expr::Var(_) => true,
         Expr::TupleLit(items) => items.iter().all(is_variable_tuple),
@@ -1423,6 +1669,88 @@ fn maps_to_distinct_variables(
     targets.is_some_and(|targets| targets.len() == vars.len())
 }
 
+/// `renames` with the name of each of `tuples`, definitions whose body is a variable or a tuple
+/// of them ([`is_variable_tuple`]), renamed to that body with the other renames applied.
+pub(crate) fn with_variable_tuples(
+    renames: Vec<(Arc<str>, Expr)>,
+    tuples: &[(Arc<str>, Arc<Expr>)],
+) -> Vec<(Arc<str>, Expr)> {
+    let bodies: BTreeMap<&Arc<str>, &Arc<Expr>> = tuples
+        .iter()
+        .rev()
+        .map(|(name, body)| (name, body))
+        .collect();
+    let mut renames = renames;
+    let expanded: Vec<(usize, &Arc<Expr>)> = renames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (name, _))| Some((index, *bodies.get(name)?)))
+        .collect();
+    for _ in 0..=tuples.len() {
+        let replaced: Vec<(usize, Expr)> = expanded
+            .iter()
+            .map(|(index, body)| (*index, substitute_expr(body, &renames)))
+            .collect();
+        let unchanged = replaced
+            .iter()
+            .all(|(index, replacement)| renames[*index].1 == *replacement);
+        for (index, replacement) in replaced {
+            renames[index].1 = replacement;
+        }
+        if unchanged {
+            break;
+        }
+    }
+    renames
+}
+
+/// Whether the `WITH` expression of one of `instances` mentions `ENABLED`.
+pub(crate) fn substitute_enabled(instances: &[InstanceDecl]) -> bool {
+    instances
+        .iter()
+        .flat_map(|instance| &instance.substitutions)
+        .any(|(_, with)| crate::eval::mentions_enabled(with))
+}
+
+/// What the names that an [`InstanceAbstraction`] makes are told from others by.
+#[derive(Clone, Copy)]
+pub enum InstanceNames<'a> {
+    /// The alias of a named instance.
+    Alias(&'a str),
+    /// The `copy` that an unnamed `INSTANCE` makes of `module`. What it copies can hold abstract
+    /// copies already, made for another unnamed `INSTANCE` in that module, and these are not the
+    /// same. A copy in a module that is not the root can be instanced again with a
+    /// substitution for a variable of that module, which must not reach the ones it binds.
+    Copy {
+        module: &'a str,
+        copy: &'a str,
+        is_in_root: bool,
+    },
+}
+
+impl InstanceNames<'_> {
+    pub fn abstract_key(self, key: &str) -> Arc<str> {
+        match self {
+            Self::Alias(_) => InstanceAbstraction::abstract_key(key),
+            Self::Copy { copy, .. } => InstanceAbstraction::abstract_key(&format!("{key}~{copy}")),
+        }
+    }
+
+    fn fresh_variable(self, var: &Arc<str>, scope_vars: &[Arc<str>]) -> Arc<str> {
+        match self {
+            Self::Alias(alias) => InstanceAbstraction::fresh_variable(alias, var, scope_vars),
+            Self::Copy {
+                module,
+                copy,
+                is_in_root,
+            } => {
+                let kept = if is_in_root { scope_vars } else { &[] };
+                InstanceAbstraction::fresh_variable(&format!("{module}#{copy}"), var, kept)
+            }
+        }
+    }
+}
+
 impl InstanceAbstraction {
     /// The abstraction of the instance of a module with the variables
     /// `module_vars` and the constants `constants`, instanced with
@@ -1435,8 +1763,7 @@ impl InstanceAbstraction {
     /// or constant names that. A definition whose body is a variable or a tuple of them,
     /// as `vars == <<x, y>>`, is replaced by that body over the fresh
     /// variables, so `UNCHANGED vars` and the subscript `_vars` name variables.
-    /// The fresh variable names start with `prefix`
-    /// ([`InstanceAbstraction::fresh_variable`]). `instances` replaces each path
+    /// `names` gives the fresh variables and the keys of the abstract copies. `instances` replaces each path
     /// to a named instance the module declares by the path to its abstract
     /// twin, the same instance with the `WITH` expressions over the fresh
     /// variables and the abstract copies.
@@ -1445,7 +1772,7 @@ impl InstanceAbstraction {
         constants: &[Arc<str>],
         substitutions: &[(Arc<str>, Expr)],
         scope_vars: &[Arc<str>],
-        prefix: &str,
+        names: InstanceNames,
         definitions: impl IntoIterator<Item = AbstractedDefinition>,
         instances: Vec<(Arc<str>, Expr)>,
     ) -> Option<Self> {
@@ -1454,7 +1781,7 @@ impl InstanceAbstraction {
         }
         let fresh: Vec<(Arc<str>, Arc<str>)> = module_vars
             .iter()
-            .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+            .map(|var| (var.clone(), names.fresh_variable(var, scope_vars)))
             .collect();
         let definitions: Vec<AbstractedDefinition> = definitions.into_iter().collect();
         let mut renames: Vec<(Arc<str>, Expr)> = fresh
@@ -1462,38 +1789,57 @@ impl InstanceAbstraction {
             .filter(|(var, name)| var != name)
             .map(|(var, name)| (var.clone(), Expr::Var(name.clone())))
             .collect();
-        let mut tuples: Vec<(usize, Arc<Expr>)> = Vec::new();
+        let mut tuples: Vec<(Arc<str>, Arc<Expr>)> = Vec::new();
         for (name, key, body) in &definitions {
             if module_vars.contains(name) || constants.contains(name) {
                 continue;
             }
             if let Some(body) = body.as_ref().filter(|body| is_variable_tuple(body)) {
-                tuples.push((renames.len(), body.clone()));
+                tuples.push((name.clone(), body.clone()));
             }
-            renames.push((name.clone(), Expr::Var(Self::abstract_key(key))));
+            renames.push((name.clone(), Expr::Var(names.abstract_key(key))));
         }
         renames.extend(instances);
-        for _ in 0..=tuples.len() {
-            let replaced: Vec<(usize, Expr)> = tuples
-                .iter()
-                .map(|(index, body)| (*index, substitute_expr(body, &renames)))
-                .collect();
-            let unchanged = replaced
-                .iter()
-                .all(|(index, replacement)| renames[*index].1 == *replacement);
-            for (index, replacement) in replaced {
-                renames[index].1 = replacement;
-            }
-            if unchanged {
-                break;
-            }
-        }
         Some(Self {
             fresh,
+            renames: with_variable_tuples(renames, &tuples),
+            expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
+            bound: Vec::new(),
+            used_by_instances: false,
+        })
+    }
+
+    /// The abstraction [`InstanceAbstraction::new`] makes for the instance, for the
+    /// `WITH` expressions of the named instances its module declares, which are
+    /// evaluated outside the instance: `renames` give each variable of the module its
+    /// fresh name, and reach its abstract copies and twins from there.
+    pub fn for_nested_instances(
+        module_vars: &[Arc<str>],
+        substitutions: &[(Arc<str>, Expr)],
+        scope_vars: &[Arc<str>],
+        prefix: &str,
+        renames: Vec<(Arc<str>, Expr)>,
+    ) -> Self {
+        Self {
+            fresh: module_vars
+                .iter()
+                .map(|var| (var.clone(), Self::fresh_variable(prefix, var, scope_vars)))
+                .collect(),
             renames,
             expands_fairness: !maps_to_distinct_variables(module_vars, substitutions, scope_vars),
             bound: Vec::new(),
-        })
+            used_by_instances: true,
+        }
+    }
+
+    /// This abstraction, whose abstract copies are needed whatever the module's
+    /// definitions mention when the `WITH` expression of one of `instances`, the ones
+    /// the module declares, mentions `ENABLED`.
+    pub fn with_instances(self, instances: &[InstanceDecl]) -> Self {
+        Self {
+            used_by_instances: substitute_enabled(instances),
+            ..self
+        }
     }
 
     /// This abstraction for a module nested in others, whose variables include
@@ -1527,9 +1873,16 @@ impl InstanceAbstraction {
     /// to expressions.
     pub fn applies_to(&self, body: &Expr) -> bool {
         match self.expands_fairness {
+            _ if self.used_by_instances => true,
             true => crate::eval::mentions_enabled(body),
             false => crate::eval::contains_enabled(body),
         }
+    }
+
+    /// Whether the `WITH` expression of an instance that the module declares mentions
+    /// `ENABLED`, so that it needs this abstraction even if no definition does.
+    pub fn is_used_by_instances(&self) -> bool {
+        self.used_by_instances
     }
 
     /// The key of the abstract copy of the definition with the key `key`, and
@@ -1603,6 +1956,12 @@ impl InstanceAbstraction {
     /// defines.
     pub fn substituting<T>(&self, substitute: impl FnOnce() -> T) -> T {
         with_abstraction_in_scope(Some(self.clone()), substitute)
+    }
+
+    /// [`InstanceAbstraction::substituting`] for an expression in the scope of the
+    /// parameters `names`.
+    pub fn substituting_under<T>(&self, names: &[Arc<str>], substitute: impl FnOnce() -> T) -> T {
+        self.substituting(|| with_bound(names, substitute))
     }
 
     /// The abstract copy of the operator `params` `body`: over the fresh
@@ -1762,7 +2121,8 @@ pub(crate) fn angle_action_step(action: &Expr, subscript: &Expr) -> Expr {
 /// its arguments. A `LET` whose name or parameter is read by a part evaluated
 /// whole in the next state is itself evaluated whole there: its definition is
 /// primed here, so that part would prime it a second time
-/// (`(LET z == x IN I!Eq(z))'` is `I!Eq(x)` in the next state, not `I!Eq(x')`).
+/// (`(LET z == x IN I!Eq(z))'` is `I!Eq(x)` in the next state, not `I!Eq(x')`). So is
+/// a `LET` around a use of an instance that a `LET` declares, whose `WITH` can read it.
 pub(crate) fn prime_distribute(expr: &Expr, constants: &[Arc<str>]) -> Expr {
     PrimeDistribution { constants }.distribute(expr, &mut Vec::new())
 }
@@ -1834,7 +2194,30 @@ impl PrimeDistribution<'_> {
             Permutations(e) => Permutations(un(e, bound)),
             TLCToString(e) => TLCToString(un(e, bound)),
             RandomElement(e) => RandomElement(un(e, bound)),
-            TLCGet(e) => TLCGet(un(e, bound)),
+            TLCGet(e) if matches!(e.as_ref(), Lit(crate::ast::Value::Str(key)) if key.as_ref() == "level") => {
+                Add(
+                    Box::new(expr.clone()),
+                    Box::new(Lit(crate::ast::Value::Int(1))),
+                )
+            }
+            TLCGet(e) if matches!(e.as_ref(), Lit(_)) => TLCGet(un(e, bound)),
+            TLCGet(e) => {
+                let key = un(e, bound);
+                let text = |text: &str| Lit(crate::ast::Value::Str(text.into()));
+                let is_level = Eq(
+                    Box::new(TLCToString(key.clone())),
+                    Box::new(text("\"level\"")),
+                );
+                let next_level = Add(
+                    Box::new(TLCGet(Box::new(text("level")))),
+                    Box::new(Lit(crate::ast::Value::Int(1))),
+                );
+                If(
+                    Box::new(is_level),
+                    Box::new(next_level),
+                    Box::new(TLCGet(key)),
+                )
+            }
             TLCExt(operator, args) => TLCExt(
                 *operator,
                 args.iter().map(|arg| self.distribute(arg, bound)).collect(),
@@ -1948,14 +2331,23 @@ impl PrimeDistribution<'_> {
                 }
                 Lambda(params.clone(), body)
             }
-            Let(_, _, body) if crate::eval::contains_enabled(body) => primed_application(expr),
+            Let(_, _, body)
+                if crate::eval::contains_enabled(body)
+                    || crate::eval::visit_subexpressions(
+                        body,
+                        &crate::eval::names_let_instance,
+                    ) =>
+            {
+                primed_application(expr)
+            }
             Let(n, binding, body) => {
                 let outer = bound.len();
                 let mut names = vec![n.clone()];
                 let binding = match (crate::eval::parameterized_let_op(binding), binding.as_ref()) {
                     (Some((params, op_body)), _) => {
+                        names = defined_with(n, body);
+                        bound.extend(names.iter().cloned());
                         names.extend(params.iter().cloned());
-                        bound.push(n.clone());
                         bound.extend(params.iter().cloned());
                         let op_body = self.distribute(op_body, bound);
                         Box::new(Let(
@@ -2032,6 +2424,9 @@ impl PrimeDistribution<'_> {
             ),
             LabeledAction(n, a) => LabeledAction(n.clone(), un(a, bound)),
             ReplacedConstant(n, e) => ReplacedConstant(n.clone(), un(e, bound)),
+            RandomConstant(n, instance, e) => {
+                RandomConstant(n.clone(), instance.clone(), un(e, bound))
+            }
             WeakFairness(v, e) => WeakFairness(un(v, bound), un(e, bound)),
             StrongFairness(v, e) => StrongFairness(un(v, bound), un(e, bound)),
             BoxAction(e, v) => BoxAction(un(e, bound), un(v, bound)),
@@ -2535,6 +2930,11 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
             if crate::primed_bindings::is_replacing() {
                 return copy_let_value((var, binding, body), subs);
             }
+            if is_defining_in_next_state() {
+                let binding = substitute_expr(binding, subs);
+                let body = inside_definition(var, &binding, || substitute_expr(body, subs));
+                return Expr::Let(var.clone(), Box::new(binding), Box::new(body));
+            }
             let filtered_subs = apart_from(subs, std::slice::from_ref(var));
             if matches!(**binding, Expr::FnDef(..)) {
                 let inside = Expr::TupleLit(vec![(**binding).clone(), (**body).clone()]);
@@ -2604,6 +3004,11 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
                 Some(other) => return prime_distribute(other, &[]),
                 None => var,
             };
+            if is_defined_around(name)
+                && let Some(operand) = with_definitions_around(&Expr::Var(name.clone()))
+            {
+                return primed_application(&operand);
+            }
             match crate::primed_bindings::primed_value(name) {
                 Some(value) => prime_distribute(&value, &[]),
                 None => Expr::Prime(name.clone()),
@@ -2661,6 +3066,14 @@ fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
         }
         Expr::ReplacedConstant(name, definition) => {
             Expr::ReplacedConstant(name.clone(), Box::new(substitute_expr(definition, subs)))
+        }
+        Expr::RandomConstant(name, instance, body) => {
+            let instance = substitute_expr(instance, subs);
+            let body = substitute_expr(body, subs);
+            match crate::ast::chooses_at_each_use(&instance) {
+                true => body,
+                false => Expr::RandomConstant(name.clone(), Box::new(instance), Box::new(body)),
+            }
         }
 
         Expr::Print(a, b) => Expr::Print(

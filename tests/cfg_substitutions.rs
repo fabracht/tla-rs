@@ -630,7 +630,7 @@ fn a_value_for_the_natural_numbers_does_not_import_them() {
     for arguments in [["-c", "Nat={0}"], ["--config", "Valued.cfg"]] {
         let output = tla_in(&dir, &arguments);
         assert!(
-            output.contains("undefined variable `Nat`"),
+            output.contains("Unknown operator `Nat`"),
             "{arguments:?}: {output}"
         );
     }
@@ -659,10 +659,10 @@ fn a_nested_module_sees_the_natural_numbers_of_the_module_around_it() {
         );
         std::fs::write(dir.join(format!("Root{name}.tla")), root).unwrap();
         for (scoped, seen) in [
-            (String::new(), "<<true, true>>"),
+            (String::new(), "<<TRUE, TRUE>>"),
             (
                 format!("CONSTANT Nat <- [{name}] Four\n"),
-                "<<true, false>>",
+                "<<TRUE, FALSE>>",
             ),
         ] {
             let directives =

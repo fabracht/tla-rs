@@ -6,11 +6,11 @@ CONSTANT Proc
 
 VARIABLE x
 
+Threshold == 3
+
 Init == x = 0
 
 Next == x' = x + 1 /\ x < Threshold
-
-Threshold == 3
 
 Inv == x < 3
 

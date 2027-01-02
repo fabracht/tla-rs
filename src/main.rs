@@ -12,15 +12,16 @@ use tla_checker::Source;
 use tla_checker::ast::{Env, Spec, Value};
 use tla_checker::checker::{
     CheckResult, CheckStats, CheckerConfig, LivenessEngine, MISSING_INIT_MESSAGE,
-    PostconditionFailure, PrepareSpecError, PropertyViolationKind, check, check_result_to_json,
-    eval_error_to_diagnostic, format_eval_error, format_trace_with_actions,
-    format_trace_with_diffs, no_behavior_warning, prepare_spec, unchecked_predicate_warning,
+    PostconditionFailure, PrepareSpecError, PropertyStats, PropertyViolationKind, check,
+    check_result_to_json, error_to_json, eval_error_to_diagnostic, format_eval_error,
+    format_trace_with_actions, format_trace_with_diffs, format_value, no_behavior_warning,
+    prepare_spec, unchecked_predicate_warning, value_to_json, write_counterexample_json,
     write_trace_json,
 };
 use tla_checker::config::{
     apply_config_checked, is_replaced_set, legacy_temporal_warning, override_operators,
     override_operators_without_cfg, parse_cfg, parse_constant_value, read_module_specifications,
-    split_top_level,
+    split_top_level, with_operator_value,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tla_checker::demo::{Manifest, render_doc, render_explorable, render_html, run_beat};
@@ -37,14 +38,21 @@ fn is_likely_subcommand(arg: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_validate(manifest_path: &Path) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn loaded_manifest(path: &Path) -> Result<Manifest, Failure> {
+    Manifest::load(path).map_err(Failure::labelled)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_walkthrough(path: &Path, text: &str) -> Result<(), Failure> {
+    fs::write(path, text)
+        .map_err(|e| Failure::usage(format!("failed to write {}: {e}", path.display())))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_present_validate(manifest_path: &Path) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
 
     if let Some(title) = &manifest.title {
@@ -84,67 +92,45 @@ fn run_present_validate(manifest_path: &Path) -> ExitCode {
 
     if all_passed {
         println!("all beats passed");
-        ExitCode::SUCCESS
+        Ok(ExitCode::SUCCESS)
     } else {
         println!("some beats failed");
-        ExitCode::FAILURE
+        Ok(ExitCode::FAILURE)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_export(manifest_path: &Path, out_path: &Path) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn run_present_export(manifest_path: &Path, out_path: &Path) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let (markdown, all_passed) = render_doc(dir, &manifest);
-    if let Err(e) = fs::write(out_path, markdown) {
-        eprintln!("failed to write {}: {}", out_path.display(), e);
-        return ExitCode::FAILURE;
-    }
-    println!("wrote {}", out_path.display());
-    if all_passed {
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("note: some beats did not pass their expectations");
-        ExitCode::SUCCESS
-    }
+    write_walkthrough(out_path, &markdown)?;
+    note_failed_beats(all_passed);
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_present_export_html(manifest_path: &Path, out_path: &Path, explorable: bool) -> ExitCode {
-    let manifest = match Manifest::load(manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {}", e);
-            return ExitCode::FAILURE;
-        }
-    };
+fn run_present_export_html(
+    manifest_path: &Path,
+    out_path: &Path,
+    explorable: bool,
+) -> Result<ExitCode, Failure> {
+    let manifest = loaded_manifest(manifest_path)?;
     let dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let (html, all_passed) = if explorable {
-        match render_explorable(dir, &manifest) {
-            Ok(result) => result,
-            Err(e) => {
-                eprintln!("error: {}", e);
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        render_html(dir, &manifest)
+    let (html, all_passed) = match explorable {
+        true => render_explorable(dir, &manifest).map_err(Failure::labelled)?,
+        false => render_html(dir, &manifest),
     };
-    if let Err(e) = fs::write(out_path, html) {
-        eprintln!("failed to write {}: {}", out_path.display(), e);
-        return ExitCode::FAILURE;
-    }
-    println!("wrote {}", out_path.display());
+    write_walkthrough(out_path, &html)?;
+    note_failed_beats(all_passed);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_failed_beats(all_passed: bool) {
     if !all_passed {
         eprintln!("note: some beats did not pass their expectations");
     }
-    ExitCode::SUCCESS
 }
 
 fn format_value_short(val: &Value) -> String {
@@ -153,11 +139,7 @@ fn format_value_short(val: &Value) -> String {
             let elems: Vec<String> = s.iter().map(format_value_short).collect();
             format!("{{{}}}", elems.join(","))
         }
-        Value::Int(n) => n.to_string(),
-        Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        Value::Str(s) => tla_checker::ast::quote_string(s),
-        Value::Model(m) => m.to_string(),
-        other => format!("{:?}", other),
+        other => format_value(other),
     }
 }
 
@@ -240,6 +222,60 @@ fn sweep_failures(result: &CheckResult, spec: &Spec) -> Vec<String> {
         .collect()
 }
 
+/// Whether a run of a sweep ended before it had checked every reachable state. A violation that
+/// `--continue` goes on after is not its result.
+fn ended_early(result: &CheckResult) -> bool {
+    match result {
+        CheckResult::Ok(_)
+        | CheckResult::LivenessViolation(..)
+        | CheckResult::LivenessError(..)
+        | CheckResult::PostconditionFailure(..)
+        | CheckResult::PrepareError(_)
+        | CheckResult::NoInitialStates => false,
+        CheckResult::InvariantViolation(..)
+        | CheckResult::PropertyViolation(..)
+        | CheckResult::RefinementViolation(..)
+        | CheckResult::Deadlock(..)
+        | CheckResult::MaxStatesExceeded { .. }
+        | CheckResult::MaxDepthExceeded { .. }
+        | CheckResult::MaxTimeExceeded(_)
+        | CheckResult::InitError(..)
+        | CheckResult::NextError(..)
+        | CheckResult::SuccessorError(..)
+        | CheckResult::InvariantError(..) => true,
+    }
+}
+
+/// The check of a specification with one of the values of a sweep.
+struct SweepRun {
+    label: String,
+    result: CheckResult,
+    failures: Vec<String>,
+}
+
+impl SweepRun {
+    fn found_something_wrong(&self) -> bool {
+        extract_stats(&self.result).is_none_or(|stats| stats.violation_count > 0)
+            || !self.failures.is_empty()
+    }
+}
+
+/// The part of a row of a sweep's table with the counts of `prop_names`.
+fn counted_columns(stats: &CheckStats, prop_names: &[Arc<str>], width: usize) -> String {
+    let column = |name: &Arc<str>| {
+        let counted = stats.property_stats.iter().find(|p| p.name == *name);
+        let text = counted
+            .map(|p| (p.satisfied, p.satisfied + p.violated + p.errors))
+            .filter(|(_, total)| *total > 0)
+            .map_or("n/a".to_string(), |(satisfied, total)| {
+                let percent = satisfied as f64 / total as f64 * 100.0;
+                format!("{satisfied}/{total} ({percent:.1}%)")
+            });
+        format!(" | {text:>width$}")
+    };
+    prop_names.iter().map(column).collect()
+}
+
 fn print_more_states_hint(limit: usize, action: &str) {
     println!("To continue exploration:");
     println!("  --max-states {}   {action}", limit.saturating_mul(2));
@@ -252,45 +288,77 @@ fn run_sweep(
     sweep_name: &str,
     sweep_values: &[Value],
 ) -> ExitCode {
-    println!("Sweep: {} across {} values", sweep_name, sweep_values.len());
-    println!();
+    let shows_table = !config.json_output;
+    if shows_table {
+        println!("Sweep: {} across {} values", sweep_name, sweep_values.len());
+        println!();
+    }
 
-    let mut results: Vec<(String, CheckResult)> = Vec::new();
+    let mut runs: Vec<SweepRun> = Vec::new();
 
-    for val in sweep_values {
+    if !shows_table {
+        let constant = value_to_json(&Value::Str(sweep_name.into()));
+        print!(r#"{{"constant": {constant}, "runs": ["#);
+    }
+    for (at, val) in sweep_values.iter().enumerate() {
         let label = format_value_short(val);
         let mut domains = base_domains.clone();
         domains.insert(sweep_name.into(), val.clone());
+        let spec = with_operator_value(spec, sweep_name, val);
 
-        println!("  {}={} ...", sweep_name, label);
-        let result = check(spec, &domains, config);
+        if shows_table {
+            println!("  {}={} ...", sweep_name, label);
+        }
+        let result = check(&spec, &domains, config);
         for message in tla_checker::eval::run_warnings()
             .into_iter()
-            .chain(no_behavior_warning(spec, &result))
+            .chain(no_behavior_warning(&spec, &result))
         {
             eprintln!("    Warning: {message}");
         }
 
-        if let Some(stats) = extract_stats(&result) {
-            println!(
-                "    {} states, {} transitions, {:.1}s",
-                stats.states_explored, stats.transitions, stats.elapsed_secs
-            );
+        if shows_table {
+            match extract_stats(&result) {
+                Some(stats) => println!(
+                    "    {} states, {} transitions, {:.1}s",
+                    stats.states_explored, stats.transitions, stats.elapsed_secs
+                ),
+                None => println!("    error"),
+            }
         } else {
-            println!("    error");
+            let separator = if at == 0 { "" } else { ", " };
+            let value = value_to_json(val);
+            let result = check_result_to_json(&result, &spec);
+            print!(r#"{separator}{{"value": {value}, "result": {result}}}"#);
         }
 
-        results.push((label, result));
+        runs.push(SweepRun {
+            label,
+            failures: sweep_failures(&result, &spec),
+            result,
+        });
     }
 
+    if shows_table {
+        print_sweep_table(sweep_name, &runs, &config.count_properties);
+    } else {
+        println!("]}}");
+    }
+
+    if runs.iter().any(SweepRun::found_something_wrong) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn print_sweep_table(sweep_name: &str, runs: &[SweepRun], prop_names: &[Arc<str>]) {
     println!();
 
-    let prop_names: Vec<Arc<str>> = config.count_properties.clone();
-
     let col_width = 14;
-    let name_width = results
+    let name_width = runs
         .iter()
-        .map(|(label, _)| label.len())
+        .map(|run| run.label.len())
         .max()
         .unwrap_or(5)
         .max(sweep_name.len())
@@ -301,7 +369,7 @@ fn run_sweep(
     print!(" | {:>w$}", "transitions", w = col_width);
     print!(" | {:>w$}", "max_depth", w = col_width);
     print!(" | {:>w$}", "time", w = col_width);
-    for prop in &prop_names {
+    for prop in prop_names {
         print!(" | {:>w$}", prop.as_ref(), w = col_width);
     }
     println!();
@@ -318,73 +386,57 @@ fn run_sweep(
         + prop_names.len() * (3 + col_width);
     println!("{}", "-".repeat(separator_width));
 
-    let mut any_error = false;
-    for (label, result) in &results {
+    for run in runs {
+        let SweepRun {
+            label,
+            result,
+            failures,
+            ..
+        } = run;
+        let counted_stats = extract_stats(result).or(result.stats_before_error());
         if let Some(stats) = extract_stats(result) {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", stats.states_explored, w = col_width);
             print!(" | {:>w$}", stats.transitions, w = col_width);
             print!(" | {:>w$}", stats.max_depth_reached, w = col_width);
             print!(" | {:>w$.3}s", stats.elapsed_secs, w = col_width - 1);
-
-            for prop in &prop_names {
-                if let Some(p) = stats.property_stats.iter().find(|p| p.name == *prop) {
-                    let total = p.satisfied + p.violated + p.errors;
-                    if total > 0 {
-                        let pct = p.satisfied as f64 / total as f64 * 100.0;
-                        print!(
-                            " | {:>w$}",
-                            format!("{}/{} ({:.1}%)", p.satisfied, total, pct),
-                            w = col_width
-                        );
-                    } else {
-                        print!(" | {:>w$}", "n/a", w = col_width);
-                    }
-                } else {
-                    print!(" | {:>w$}", "n/a", w = col_width);
-                }
-            }
-            println!();
-            any_error |= stats.violation_count > 0;
+            println!("{}", counted_columns(stats, prop_names, col_width));
         } else {
             print!("{:>width$}", label, width = name_width);
             print!(" | {:>w$}", "ERROR", w = col_width);
+            if let Some(stats) = counted_stats {
+                let blank = format!(" | {:>w$}", "", w = col_width).repeat(3);
+                print!("{blank}{}", counted_columns(stats, prop_names, col_width));
+            }
             println!();
-            any_error = true;
         }
-        let counted = extract_stats(result).map_or(&[][..], |stats| &stats.property_stats);
+        if let Some(stats) = counted_stats
+            && ended_early(result)
+        {
+            println!(
+                "  The search ended early: the row is about the {} state(s) checked until then",
+                stats.states_explored
+            );
+        }
+        let counted = counted_stats.map_or(&[][..], |stats| &stats.property_stats);
         for property in counted {
             if let Some(errors) = property.error_summary() {
                 println!("  {}: {errors}", property.name);
             }
         }
-        let failures = sweep_failures(result, spec);
-        for failure in &failures {
+        for failure in failures {
             println!("  {failure}");
         }
-        any_error |= !failures.is_empty();
     }
 
     println!();
-
-    if any_error {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
 }
 
 fn print_spec_header(spec_path: &str, spec: &Spec) {
     println!("Checking spec: {}", spec_path);
-    if !spec.extends.is_empty() {
-        println!(
-            "  Extends: {}",
-            spec.extends
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    let extends: Vec<&str> = spec.written_extends().collect();
+    if !extends.is_empty() {
+        println!("  Extends: {}", extends.join(", "));
     }
     match spec.vars.is_empty() {
         true => println!("  Variables: none"),
@@ -415,8 +467,80 @@ fn exit_with(status: ExitStatus) -> ExitCode {
     ExitCode::from(status.code())
 }
 
-fn missing_value(args: &[String], i: usize) -> bool {
-    args.get(i).is_none_or(|arg| arg.starts_with('-'))
+/// A failure that ends the run before the check, or instead of it. `main` reports it on standard
+/// error, and with `--json` as an object on standard output too.
+struct Failure {
+    status: ExitStatus,
+    error: String,
+    /// What standard error shows, which can say more than `error`.
+    shown: String,
+}
+
+impl Failure {
+    fn new(status: ExitStatus, error: impl Into<String>) -> Self {
+        let error = error.into();
+        Self {
+            status,
+            shown: error.clone(),
+            error,
+        }
+    }
+
+    fn usage(error: impl Into<String>) -> Self {
+        Self::new(ExitStatus::Failure, error)
+    }
+
+    /// A failure that standard error shows after `error: `.
+    fn labelled(error: String) -> Self {
+        Self {
+            shown: format!("error: {error}"),
+            ..Self::usage(error)
+        }
+    }
+
+    /// A wrong use that standard error shows with the notes and the help of `diagnostic`.
+    fn described(diagnostic: Diagnostic) -> Self {
+        Self {
+            shown: diagnostic.render_simple(),
+            ..Self::usage(diagnostic.message)
+        }
+    }
+
+    fn with_hint(self, hint: impl std::fmt::Display) -> Self {
+        Self {
+            shown: format!("{}\n{hint}", self.shown),
+            ..self
+        }
+    }
+
+    /// An error in the text of the specification.
+    fn in_spec(diagnostic: &Diagnostic, source: &Source, colors: &ColorConfig) -> Self {
+        let message = &diagnostic.message;
+        let error = match diagnostic.span {
+            Some(span) => {
+                let (line, column) = source.line_char_col(span.start);
+                format!("line {line}, column {column}: {message}")
+            }
+            None => message.clone(),
+        };
+        Self {
+            status: ExitStatus::ErrorSpecParse,
+            error,
+            shown: diagnostic.render_colored(source, colors),
+        }
+    }
+}
+
+/// The value at `i` of the option before it.
+fn option_value<'a>(args: &'a [String], i: usize, missing: &str) -> Result<&'a str, Failure> {
+    match args.get(i) {
+        Some(value) if !value.starts_with('-') => Ok(value),
+        _ => Err(Failure::usage(missing)),
+    }
+}
+
+fn parsed<T: std::str::FromStr>(value: &str, invalid: &str) -> Result<T, Failure> {
+    value.parse().map_err(|_| Failure::usage(invalid))
 }
 
 fn main() -> ExitCode {
@@ -424,13 +548,21 @@ fn main() -> ExitCode {
     let _profiler = dhat::Profiler::new_heap();
 
     let args: Vec<String> = env::args().collect();
+    run(&args).unwrap_or_else(|failure| {
+        eprintln!("{}", failure.shown);
+        if args.iter().any(|arg| arg == "--json") {
+            println!("{}", error_to_json(&failure.error));
+        }
+        exit_with(failure.status)
+    })
+}
 
+fn run(args: &[String]) -> Result<ExitCode, Failure> {
     if args.len() < 2 {
-        eprintln!(
+        return Err(Failure::usage(format!(
             "Usage: {} <spec.tla> [--constant NAME=VALUE] [--symmetry NAME] [--max-states N] [--export-dot FILE] [--allow-deadlock] [--check-liveness] [--continue] [--count-satisfying NAME]",
             args[0]
-        );
-        return ExitCode::FAILURE;
+        )));
     }
 
     let mut config = CheckerConfig {
@@ -469,11 +601,7 @@ fn main() -> ExitCode {
         match args[i].as_str() {
             "--constant" | "-c" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--constant requires NAME=VALUE");
-                    return ExitCode::FAILURE;
-                }
-                let arg = &args[i];
+                let arg = option_value(args, i, "--constant requires NAME=VALUE")?;
                 if let Some(eq_pos) = arg.find('=') {
                     let name: Arc<str> = arg[..eq_pos].into();
                     let val_str = &arg[eq_pos + 1..];
@@ -490,106 +618,60 @@ fn main() -> ExitCode {
                             .with_note(
                                 "bare identifiers like s1 are treated as model values (strings)",
                             );
-                            eprintln!("{}", diag.render_simple());
-                            return ExitCode::FAILURE;
+                            return Err(Failure::described(diag));
                         }
                     }
                 } else {
-                    eprintln!("--constant requires NAME=VALUE format");
-                    return ExitCode::FAILURE;
+                    return Err(Failure::usage("--constant requires NAME=VALUE format"));
                 }
             }
             "--max-states" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--max-states requires a value");
-                    return ExitCode::FAILURE;
-                }
-                match args[i].parse() {
-                    Ok(limit) => config.max_states = Some(limit),
-                    Err(_) => {
-                        eprintln!("invalid value for --max-states");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                let arg = option_value(args, i, "--max-states requires a value")?;
+                config.max_states = Some(parsed(arg, "invalid value for --max-states")?);
             }
             "--max-depth" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--max-depth requires a value");
-                    return ExitCode::FAILURE;
-                }
-                match args[i].parse() {
-                    Ok(limit) => config.max_depth = Some(limit),
-                    Err(_) => {
-                        eprintln!("invalid value for --max-depth");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                let arg = option_value(args, i, "--max-depth requires a value")?;
+                config.max_depth = Some(parsed(arg, "invalid value for --max-depth")?);
             }
             "--max-powerset" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--max-powerset requires a value");
-                    return ExitCode::FAILURE;
-                }
-                config.max_powerset = args[i].parse().unwrap_or_else(|_| {
-                    eprintln!("invalid value for --max-powerset");
-                    std::process::exit(1);
-                });
+                let arg = option_value(args, i, "--max-powerset requires a value")?;
+                config.max_powerset = parsed(arg, "invalid value for --max-powerset")?;
             }
             "--max-permutations" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--max-permutations requires a value");
-                    return ExitCode::FAILURE;
-                }
-                config.max_permutations = args[i].parse().unwrap_or_else(|_| {
-                    eprintln!("invalid value for --max-permutations");
-                    std::process::exit(1);
-                });
+                let arg = option_value(args, i, "--max-permutations requires a value")?;
+                config.max_permutations = parsed(arg, "invalid value for --max-permutations")?;
             }
             "--max-subbag" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--max-subbag requires a value");
-                    return ExitCode::FAILURE;
-                }
-                config.max_subbag_copies = args[i].parse().unwrap_or_else(|_| {
-                    eprintln!("invalid value for --max-subbag");
-                    std::process::exit(1);
-                });
+                let arg = option_value(args, i, "--max-subbag requires a value")?;
+                config.max_subbag_copies = parsed(arg, "invalid value for --max-subbag")?;
             }
             "--symmetry" | "-s" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--symmetry requires a constant name");
-                    return ExitCode::FAILURE;
-                }
-                let name: Arc<str> = args[i].clone().into();
+                let arg = option_value(args, i, "--symmetry requires a constant name")?;
+                let name: Arc<str> = arg.into();
                 config.symmetric_constants.push(name);
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--export-dot" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--export-dot requires a filename");
-                    return ExitCode::FAILURE;
-                }
-                config.export_dot_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--export-dot requires a filename")?;
+                config.export_dot_path = Some(PathBuf::from(arg));
             }
             "--dot-mode" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--dot-mode requires a mode (full, trace, clean, choices)");
-                    return ExitCode::FAILURE;
-                }
-                match args[i].parse::<DotMode>() {
+                let arg = option_value(
+                    args,
+                    i,
+                    "--dot-mode requires a mode (full, trace, clean, choices)",
+                )?;
+                match arg.parse::<DotMode>() {
                     Ok(mode) => config.dot_mode = mode,
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        return ExitCode::FAILURE;
-                    }
+                    Err(e) => return Err(Failure::usage(e.to_string())),
                 }
             }
             "--allow-deadlock" => {
@@ -605,28 +687,21 @@ fn main() -> ExitCode {
             }
             "--liveness-engine" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--liveness-engine requires legacy or tableau");
-                    return ExitCode::FAILURE;
-                }
-                match LivenessEngine::parse(&args[i]) {
+                let arg = option_value(args, i, "--liveness-engine requires legacy or tableau")?;
+                match LivenessEngine::parse(arg) {
                     Some(engine) => config.liveness_engine = engine,
                     None => {
-                        eprintln!(
+                        return Err(Failure::usage(format!(
                             "--liveness-engine expects legacy or tableau, got '{}'",
-                            args[i]
-                        );
-                        return ExitCode::FAILURE;
+                            arg
+                        )));
                     }
                 }
             }
             "--check-refinement" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--check-refinement requires an INSTANCE alias");
-                    return ExitCode::FAILURE;
-                }
-                config.check_refinement = Some(args[i].clone().into());
+                let arg = option_value(args, i, "--check-refinement requires an INSTANCE alias")?;
+                config.check_refinement = Some(arg.into());
             }
             "--quick" | "-q" => {
                 config.max_states = Some(10_000);
@@ -646,19 +721,13 @@ fn main() -> ExitCode {
             }
             "--count-satisfying" | "--count" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--count-satisfying requires a definition name");
-                    return ExitCode::FAILURE;
-                }
-                config.count_properties.push(args[i].clone().into());
+                let arg = option_value(args, i, "--count-satisfying requires a definition name")?;
+                config.count_properties.push(arg.into());
             }
             "--config" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--config requires a path");
-                    return ExitCode::FAILURE;
-                }
-                config_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--config requires a path")?;
+                config_path = Some(PathBuf::from(arg));
             }
             "--validate" => {
                 validate_only = true;
@@ -669,57 +738,47 @@ fn main() -> ExitCode {
             #[cfg(not(target_arch = "wasm32"))]
             "--trace-json" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--trace-json requires a filename");
-                    return ExitCode::FAILURE;
-                }
-                config.trace_json_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--trace-json requires a filename")?;
+                config.trace_json_path = Some(PathBuf::from(arg));
             }
             "--scenario" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--scenario requires a scenario string or @filename");
-                    return ExitCode::FAILURE;
-                }
-                let arg = &args[i];
+                let arg = option_value(
+                    args,
+                    i,
+                    "--scenario requires a scenario string or @filename",
+                )?;
                 if let Some(filename) = arg.strip_prefix('@') {
                     match fs::read_to_string(filename) {
                         Ok(content) => scenario_input = Some(content),
                         Err(e) => {
-                            eprintln!("failed to read scenario file {}: {}", filename, e);
-                            return ExitCode::FAILURE;
+                            return Err(Failure::usage(format!(
+                                "failed to read scenario file {}: {}",
+                                filename, e
+                            )));
                         }
                     }
                 } else {
-                    scenario_input = Some(arg.clone());
+                    scenario_input = Some(arg.to_string());
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--present" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--present requires a manifest file");
-                    return ExitCode::FAILURE;
-                }
-                present_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--present requires a manifest file")?;
+                present_path = Some(PathBuf::from(arg));
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--export-md" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--export-md requires an output file");
-                    return ExitCode::FAILURE;
-                }
-                export_md_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--export-md requires an output file")?;
+                export_md_path = Some(PathBuf::from(arg));
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--export-html" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--export-html requires an output file");
-                    return ExitCode::FAILURE;
-                }
-                export_html_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--export-html requires an output file")?;
+                export_html_path = Some(PathBuf::from(arg));
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--explorable" => {
@@ -732,55 +791,49 @@ fn main() -> ExitCode {
             #[cfg(not(target_arch = "wasm32"))]
             "--save-counterexample" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--save-counterexample requires a filename");
-                    return ExitCode::FAILURE;
-                }
-                save_counterexample_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--save-counterexample requires a filename")?;
+                save_counterexample_path = Some(PathBuf::from(arg));
             }
             #[cfg(not(target_arch = "wasm32"))]
             "--replay" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--replay requires a counterexample JSON file");
-                    return ExitCode::FAILURE;
-                }
-                replay_path = Some(PathBuf::from(&args[i]));
+                let arg = option_value(args, i, "--replay requires a counterexample JSON file")?;
+                replay_path = Some(PathBuf::from(arg));
             }
             "--sweep" => {
                 i += 1;
-                if missing_value(&args, i) {
-                    eprintln!("--sweep requires NAME=VAL1;VAL2;VAL3");
-                    return ExitCode::FAILURE;
-                }
-                let arg = &args[i];
+                let arg = option_value(args, i, "--sweep requires NAME=VAL1;VAL2;VAL3")?;
                 if let Some(eq_pos) = arg.find('=') {
                     let name: Arc<str> = arg[..eq_pos].into();
                     let rest = &arg[eq_pos + 1..];
                     let parts = split_top_level(rest, ';');
                     if parts.len() < 2 {
-                        eprintln!("--sweep requires at least 2 values separated by semicolons");
-                        return ExitCode::FAILURE;
+                        return Err(Failure::usage(
+                            "--sweep requires at least 2 values separated by semicolons",
+                        ));
                     }
                     let mut values = Vec::new();
                     for part in &parts {
                         match parse_constant_value(part) {
                             Some(val) => values.push(val),
                             None => {
-                                eprintln!("invalid sweep value: {}", part);
-                                return ExitCode::FAILURE;
+                                return Err(Failure::usage(format!(
+                                    "invalid sweep value: {}",
+                                    part
+                                )));
                             }
                         }
                     }
                     sweep = Some((name, values));
                 } else {
-                    eprintln!("--sweep requires NAME=VAL1;VAL2;VAL3 format");
-                    return ExitCode::FAILURE;
+                    return Err(Failure::usage(
+                        "--sweep requires NAME=VAL1;VAL2;VAL3 format",
+                    ));
                 }
             }
             "--version" | "-V" => {
                 println!("tla {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                return Ok(ExitCode::SUCCESS);
             }
             "--help" | "-h" => {
                 println!("tla - TLA+ model checker");
@@ -878,30 +931,45 @@ fn main() -> ExitCode {
                 println!("    step: x' # x                    # x changes (any value)");
                 println!("    action: Next                    # any transition of Next");
                 println!("    action: Inc; x' > x             # Inc, with x increasing");
-                return ExitCode::SUCCESS;
+                return Ok(ExitCode::SUCCESS);
             }
             arg if arg.starts_with('-') => {
-                eprintln!("unknown option: {}", arg);
-                eprintln!("Use --help for available options");
-                return ExitCode::FAILURE;
+                return Err(Failure::usage(format!("unknown option: {arg}"))
+                    .with_hint("Use --help for available options"));
             }
             path => {
                 if spec_path.is_none() && is_likely_subcommand(path) {
-                    eprintln!(
-                        "error: '{}' looks like a subcommand, but tla doesn't use subcommands.",
-                        path
-                    );
-                    eprintln!();
-                    eprintln!("Usage: {} <spec.tla> [options]", args[0]);
-                    eprintln!();
-                    eprintln!("Example: {} yourspec.tla --max-states 10000", args[0]);
-                    eprintln!("         {} yourspec.tla --quick", args[0]);
-                    return ExitCode::FAILURE;
+                    let tla = &args[0];
+                    return Err(Failure::labelled(format!(
+                        "'{path}' looks like a subcommand, but tla doesn't use subcommands."
+                    ))
+                    .with_hint(format!(
+                        "\nUsage: {tla} <spec.tla> [options]\n\nExample: {tla} yourspec.tla --max-states 10000\n         {tla} yourspec.tla --quick"
+                    )));
                 }
                 spec_path = Some(path.to_string());
             }
         }
         i += 1;
+    }
+
+    let without_trace = [
+        (sweep.is_some(), "--sweep"),
+        (scenario_input.is_some(), "--scenario"),
+        (validate_only, "--validate"),
+        (list_invariants, "--list-invariants"),
+        (interactive_mode, "--interactive"),
+        (replay_path.is_some(), "--replay"),
+        (present_path.is_some(), "--present"),
+    ];
+    let trace_paths = [&config.trace_json_path, &save_counterexample_path];
+    if let Some((_, mode)) = without_trace.iter().find(|(is_given, _)| *is_given) {
+        for path in trace_paths.into_iter().flatten() {
+            eprintln!(
+                "Note: {mode} exports no trace, {} is not written",
+                path.display()
+            );
+        }
     }
 
     tla_checker::eval::set_use_inference_engine(config.use_inference_engine);
@@ -919,30 +987,20 @@ fn main() -> ExitCode {
             return run_present_validate(&manifest_path);
         }
         return match run_presentation(&manifest_path) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("presentation error: {}", e);
-                ExitCode::FAILURE
-            }
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(e) => Err(Failure::usage(format!("presentation error: {e}"))),
         };
     }
 
-    let spec_path = match spec_path {
-        Some(p) => p,
-        None => {
-            eprintln!("no spec file provided");
-            return ExitCode::FAILURE;
-        }
-    };
+    let spec_path = spec_path.ok_or_else(|| Failure::usage("no spec file provided"))?;
     config.spec_path = Some(PathBuf::from(&spec_path));
 
-    let input = match fs::read_to_string(&spec_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("failed to read {}: {}", spec_path, e);
-            return exit_with(ExitStatus::ErrorSpecParse);
-        }
-    };
+    let input = fs::read_to_string(&spec_path).map_err(|e| {
+        Failure::new(
+            ExitStatus::ErrorSpecParse,
+            format!("failed to read {}: {}", spec_path, e),
+        )
+    })?;
 
     let source = Source::new(spec_path.as_str(), input.as_str());
     let colors = ColorConfig::detect();
@@ -962,8 +1020,7 @@ fn main() -> ExitCode {
             if let Some(help) = &e.help {
                 diag = diag.with_help(help);
             }
-            eprintln!("{}", diag.render_colored(&source, &colors));
-            return exit_with(ExitStatus::ErrorSpecParse);
+            return Err(Failure::in_spec(&diag, &source, &colors));
         }
     };
 
@@ -981,11 +1038,11 @@ fn main() -> ExitCode {
         }
     }
     if let Err(message) = merged {
-        eprintln!(
-            "{}",
-            Diagnostic::error(message).render_colored(&source, &colors)
-        );
-        return exit_with(ExitStatus::ErrorSpecParse);
+        return Err(Failure::in_spec(
+            &Diagnostic::error(message),
+            &source,
+            &colors,
+        ));
     }
 
     let unparsed_definitions: Vec<String> = if validate_only {
@@ -1021,22 +1078,25 @@ fn main() -> ExitCode {
     {
         constants.retain(|(name, _)| name != swept);
     }
+    let swept_first = sweep
+        .iter()
+        .filter(|(name, _)| spec.constants.contains(name) || matches!(name.as_ref(), "Nat" | "Int"))
+        .filter_map(|(name, values)| Some((name.clone(), values.first()?.clone())));
+    let given_constants: Vec<_> = constants.iter().cloned().chain(swept_first).collect();
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
-        let cfg_input = match fs::read_to_string(cfg_file) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("failed to read config {}: {}", cfg_file.display(), e);
-                return exit_with(ExitStatus::ErrorConfigParse);
-            }
-        };
-        let mut tlc_cfg = match parse_cfg(&cfg_input) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("error parsing {}: {}", cfg_file.display(), e);
-                return exit_with(ExitStatus::ErrorConfigParse);
-            }
-        };
+        let cfg_input = fs::read_to_string(cfg_file).map_err(|e| {
+            Failure::new(
+                ExitStatus::ErrorConfigParse,
+                format!("failed to read config {}: {}", cfg_file.display(), e),
+            )
+        })?;
+        let mut tlc_cfg = parse_cfg(&cfg_input).map_err(|e| {
+            Failure::new(
+                ExitStatus::ErrorConfigParse,
+                format!("error parsing {}: {}", cfg_file.display(), e),
+            )
+        })?;
         if let Some((swept, _)) = &sweep
             && is_replaced_set(&spec, swept)
         {
@@ -1055,24 +1115,19 @@ fn main() -> ExitCode {
             })
             .map(|(_, target)| target.clone())
             .collect();
-        let swept = sweep
-            .iter()
-            .filter(|(name, _)| spec.constants.contains(name))
-            .filter_map(|(name, values)| Some((name.clone(), values.first()?.clone())));
-        let given_constants: Vec<_> = constants.iter().cloned().chain(swept).collect();
-        spec = match override_operators(
+        spec = override_operators(
             &tlc_cfg,
             spec,
             &input,
             Some(Path::new(&spec_path)),
             &given_constants,
-        ) {
-            Ok(spec) => spec,
-            Err(e) => {
-                eprintln!("error applying {}: {}", cfg_file.display(), e);
-                return exit_with(ExitStatus::ErrorConfigParse);
-            }
-        };
+        )
+        .map_err(|e| {
+            Failure::new(
+                ExitStatus::ErrorConfigParse,
+                format!("error applying {}: {}", cfg_file.display(), e),
+            )
+        })?;
         let cli_symmetry = config.symmetric_constants.clone();
         match apply_config_checked(
             &tlc_cfg,
@@ -1089,26 +1144,28 @@ fn main() -> ExitCode {
                 }
             }
             Err(e) => {
-                eprintln!("error applying {}: {}", cfg_file.display(), e);
-                return exit_with(e.exit_status());
+                return Err(Failure::new(
+                    e.exit_status(),
+                    format!("error applying {}: {}", cfg_file.display(), e),
+                ));
             }
         }
         if config.verbosity >= 2 && !config.json_output {
             println!("  Config: {}", cfg_file.display());
         }
     } else {
-        spec = match override_operators_without_cfg(
+        spec = override_operators_without_cfg(
             spec,
             &input,
             Some(Path::new(&spec_path)),
-            &constants,
-        ) {
-            Ok(spec) => spec,
-            Err(e) => {
-                eprintln!("error applying --constant: {e}");
-                return exit_with(ExitStatus::ErrorConfigParse);
-            }
-        };
+            &given_constants,
+        )
+        .map_err(|e| {
+            Failure::new(
+                ExitStatus::ErrorConfigParse,
+                format!("error applying --constant: {e}"),
+            )
+        })?;
     }
 
     for (name, val) in &constants {
@@ -1133,7 +1190,7 @@ fn main() -> ExitCode {
                 println!("  {}: {}", i, name_str);
             }
         }
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
 
     if validate_only {
@@ -1179,11 +1236,9 @@ fn main() -> ExitCode {
             eprintln!("  Parse error: {unparsed}");
             parse_issue = true;
         }
-        if let Some(message) = tla_checker::checker::unimported_standard_operator(
-            &spec,
-            &spec.definitions,
-            Some(Path::new(&spec_path)),
-        ) {
+        if let Some(message) =
+            tla_checker::checker::unknown_operator(&spec, Some(Path::new(&spec_path)))
+        {
             eprintln!("  Parse error: {message}");
             parse_issue = true;
         }
@@ -1202,16 +1257,16 @@ fn main() -> ExitCode {
         if parse_issue || config_issue {
             println!();
             println!("Validation found issues (see warnings above)");
-            return exit_with(if parse_issue {
+            return Ok(exit_with(if parse_issue {
                 ExitStatus::ErrorSpecParse
             } else {
                 ExitStatus::ErrorConfigParse
-            });
+            }));
         }
 
         println!();
         println!("Validation passed");
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
 
     if (scenario_input.is_some() || replay_path.is_some() || interactive_mode)
@@ -1226,17 +1281,13 @@ fn main() -> ExitCode {
         println!("Scenario exploration: {}", spec_path);
         println!();
 
-        let scenario = match parse_scenario_for(&scenario_text, &spec) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error parsing scenario: {}", e);
-                return ExitCode::FAILURE;
-            }
-        };
+        let scenario = parse_scenario_for(&scenario_text, &spec)
+            .map_err(|e| Failure::usage(format!("error parsing scenario: {}", e)))?;
 
         println!("Scenario steps: {}", scenario.steps.len());
         for (i, step) in scenario.steps.iter().enumerate() {
-            println!("  {}. {:?}", i + 1, step);
+            let step = tla_checker::config::with_target_names(&format!("{step:?}"));
+            println!("  {}. {step}", i + 1);
         }
         println!();
 
@@ -1249,8 +1300,11 @@ fn main() -> ExitCode {
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                report_prepare_error(&error, &spec, &source, &colors);
-                return exit_with(error.exit_status());
+                return Err(Failure {
+                    status: error.exit_status(),
+                    error: error.describe(&spec),
+                    shown: prepare_diagnostic(&error, &spec).render_colored(&source, &colors),
+                });
             }
         };
         match execute_scenario_with(&spec, &scenario, &env, &defs) {
@@ -1261,13 +1315,15 @@ fn main() -> ExitCode {
                     format_scenario_result(&result, &vars_of_interest, &spec.vars)
                 );
                 if result.failure.is_some() {
-                    return ExitCode::FAILURE;
+                    return Ok(ExitCode::FAILURE);
                 }
-                return ExitCode::SUCCESS;
+                return Ok(ExitCode::SUCCESS);
             }
             Err(e) => {
-                eprintln!("error executing scenario: {}", format_eval_error(&e));
-                return ExitCode::FAILURE;
+                return Err(Failure::usage(format!(
+                    "error executing scenario: {}",
+                    format_eval_error(&e)
+                )));
             }
         }
     }
@@ -1281,22 +1337,16 @@ fn main() -> ExitCode {
             &spec_path,
             replay_file,
         ) {
-            Ok(()) => return ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("replay mode error: {}", e);
-                return ExitCode::FAILURE;
-            }
+            Ok(()) => return Ok(ExitCode::SUCCESS),
+            Err(e) => return Err(Failure::usage(format!("replay mode error: {}", e))),
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     if interactive_mode {
         match run_interactive(&spec, &domains, !config.allow_deadlock, &spec_path) {
-            Ok(()) => return ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("interactive mode error: {}", e);
-                return ExitCode::FAILURE;
-            }
+            Ok(()) => return Ok(ExitCode::SUCCESS),
+            Err(e) => return Err(Failure::usage(format!("interactive mode error: {}", e))),
         }
     }
 
@@ -1314,19 +1364,23 @@ fn main() -> ExitCode {
                 && (is_replaced_set(&spec, &sweep_name)
                     || tla_checker::parser::builtin_arity(&sweep_name).is_some());
         if !spec.constants.contains(&sweep_name) && is_operator {
-            eprintln!(
+            return Err(Failure::usage(format!(
                 "--sweep {sweep_name}: '{sweep_name}' is an operator, not a declared CONSTANT; a sweep varies a declared constant, `Nat` or `Int`"
-            );
-            return ExitCode::FAILURE;
+            )));
         }
         if override_constants.contains(&sweep_name) {
-            eprintln!(
+            return Err(Failure::usage(format!(
                 "--sweep {sweep_name}: the cfg replaces an operator by '{sweep_name}', whose value is fixed when the cfg is applied; run once per value with -c {sweep_name}=VALUE"
-            );
-            return ExitCode::FAILURE;
+            )));
         }
         drop(module_parses);
-        return run_sweep(&spec, &domains, &config, &sweep_name, &sweep_values);
+        return Ok(run_sweep(
+            &spec,
+            &domains,
+            &config,
+            &sweep_name,
+            &sweep_values,
+        ));
     }
 
     if let Some(message) = unchecked_predicate_warning(&spec, &config) {
@@ -1355,76 +1409,30 @@ fn main() -> ExitCode {
 
     if config.json_output {
         println!("{}", check_result_to_json(&result, &spec));
-        return exit_with(status);
     }
-
-    if let Some(ref trace_path) = config.trace_json_path {
-        let trace = match &result {
-            CheckResult::InvariantViolation(cex, _) => {
-                Some((cex.trace.as_slice(), cex.actions.as_slice()))
-            }
-            CheckResult::RefinementViolation(violation, _) => {
-                Some((violation.trace.as_slice(), violation.actions.as_slice()))
-            }
-            CheckResult::Deadlock(trace, actions, _) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::PropertyViolation(violation, _) => {
-                Some((violation.trace.as_slice(), violation.actions.as_slice()))
-            }
-            CheckResult::NextError(_, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::SuccessorError(_, _, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            CheckResult::InvariantError(_, trace, actions, ..) => {
-                Some((trace.as_slice(), actions.as_slice()))
-            }
-            _ => None,
-        };
-        if let Some((trace, actions)) = trace {
-            if let Err(e) = write_trace_json(trace_path, trace, actions, &spec.vars) {
-                eprintln!(
-                    "failed to write trace JSON to {}: {}",
-                    trace_path.display(),
-                    e
-                );
-            } else if config.verbosity >= 2 {
-                println!("Trace written to {}", trace_path.display());
-            }
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ref cex_path) = save_counterexample_path
-        && let CheckResult::InvariantViolation(ref cex, _) = result
-    {
-        let inv_name = spec
-            .invariant_names
-            .get(cex.violated_invariant)
-            .and_then(|n| n.as_ref())
-            .map(|n| n.as_ref());
-        if let Err(e) = tla_checker::checker::write_counterexample_json(
-            cex_path,
-            cex,
-            Some(&spec_path),
-            &spec.vars,
-            inv_name,
-        ) {
-            eprintln!(
-                "failed to write counterexample JSON to {}: {}",
-                cex_path.display(),
-                e
-            );
-        } else {
-            println!("Counterexample saved to {}", cex_path.display());
-        }
+    export_trace(
+        &result,
+        &config,
+        save_counterexample_path.as_deref(),
+        &spec_path,
+        &spec,
+    );
+    if config.json_output {
+        return Ok(exit_with(status));
     }
 
     let also_failed = extract_stats(&result)
         .and_then(|stats| stats.postcondition_failure.as_ref())
         .map(|failure| rendered_postcondition_failure(failure, &source, &colors));
+
+    let counted_before_end = match &result {
+        CheckResult::Ok(_) => Vec::new(),
+        ended => extract_stats(ended)
+            .or(ended.stats_before_error())
+            .map(|stats| stats.property_stats.clone())
+            .unwrap_or_default(),
+    };
 
     if let Some(stats) = result.violations_before_error() {
         print_violations_before_end(stats);
@@ -1468,41 +1476,7 @@ fn main() -> ExitCode {
                 println!();
             }
 
-            if !stats.property_stats.is_empty() {
-                println!("Property statistics:");
-                for p in &stats.property_stats {
-                    let total = p.satisfied + p.violated + p.errors;
-                    if total > 0 {
-                        let pct = p.satisfied as f64 / total as f64 * 100.0;
-                        println!(
-                            "  {}: {}/{} satisfied ({:.1}%)",
-                            p.name, p.satisfied, total, pct
-                        );
-                    } else {
-                        println!("  {}: no states evaluated", p.name);
-                    }
-                    if let Some(errors) = p.error_summary() {
-                        println!("  {}: {errors}", p.name);
-                    }
-
-                    if config.verbosity >= 2 && !p.depth_total.is_empty() {
-                        println!("  {} by depth:", p.name);
-                        for (&depth, &total) in &p.depth_total {
-                            let sat = p.depth_satisfied.get(&depth).copied().unwrap_or(0);
-                            let pct = if total > 0 {
-                                sat as f64 / total as f64 * 100.0
-                            } else {
-                                0.0
-                            };
-                            println!(
-                                "    depth {:>3}: {:>6}/{:<6} ({:.1}%)",
-                                depth, sat, total, pct
-                            );
-                        }
-                    }
-                }
-                println!();
-            }
+            print_property_statistics(&stats.property_stats, config.verbosity);
 
             print_tlc_statistics(&stats);
             println!("  Reachable states: {}", stats.states_explored);
@@ -1789,13 +1763,20 @@ fn main() -> ExitCode {
             }
             eprintln!("{}", diag.render_colored(&source, &colors));
         }
-        CheckResult::PrepareError(error) => report_prepare_error(&error, &spec, &source, &colors),
+        CheckResult::PrepareError(error) => {
+            let diag = prepare_diagnostic(&error, &spec);
+            eprintln!("{}", diag.render_colored(&source, &colors));
+        }
+    }
+    if !counted_before_end.is_empty() {
+        println!();
+        print_property_statistics(&counted_before_end, config.verbosity);
     }
     if let Some(failure) = also_failed {
         println!();
         println!("{failure}");
     }
-    exit_with(status)
+    Ok(exit_with(status))
 }
 
 fn rendered_postcondition_failure(
@@ -1839,6 +1820,49 @@ fn print_violation_breakdown(stats: &CheckStats) {
     }
 }
 
+/// Writes the trace that `result` reports to the files of `--trace-json` and
+/// `--save-counterexample`, or says that there is none. Under `--json` standard output holds the
+/// report alone.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_trace(
+    result: &CheckResult,
+    config: &CheckerConfig,
+    counterexample_path: Option<&Path>,
+    spec_path: &str,
+    spec: &Spec,
+) {
+    let trace_path = config.trace_json_path.as_deref();
+    let Some(trace) = result.reported_trace() else {
+        for path in [trace_path, counterexample_path].into_iter().flatten() {
+            eprintln!(
+                "Note: the run has no trace, {} is not written",
+                path.display()
+            );
+        }
+        return;
+    };
+    let say = |message: String| match config.json_output {
+        true => eprintln!("{message}"),
+        false => println!("{message}"),
+    };
+    if let Some(path) = trace_path {
+        match write_trace_json(path, &trace, &spec.vars) {
+            Err(e) => eprintln!("failed to write trace JSON to {}: {e}", path.display()),
+            Ok(()) if config.verbosity >= 2 => say(format!("Trace written to {}", path.display())),
+            Ok(()) => {}
+        }
+    }
+    if let Some(path) = counterexample_path {
+        match write_counterexample_json(path, &trace, spec_path, spec) {
+            Err(e) => eprintln!(
+                "failed to write counterexample JSON to {}: {e}",
+                path.display()
+            ),
+            Ok(()) => say(format!("Counterexample saved to {}", path.display())),
+        }
+    }
+}
+
 fn print_first_violation_traces(stats: &CheckStats, spec: &Spec) {
     if let Some(first) = stats.property_violation_traces.first() {
         println!(
@@ -1874,6 +1898,46 @@ fn print_first_violation_traces(stats: &CheckStats, spec: &Spec) {
     }
 }
 
+/// How often the definitions of `--count-satisfying` hold in the states explored.
+fn print_property_statistics(counted: &[PropertyStats], verbosity: u8) {
+    if counted.is_empty() {
+        return;
+    }
+    println!("Property statistics:");
+    for p in counted {
+        let total = p.satisfied + p.violated + p.errors;
+        if total > 0 {
+            let pct = p.satisfied as f64 / total as f64 * 100.0;
+            println!(
+                "  {}: {}/{} satisfied ({:.1}%)",
+                p.name, p.satisfied, total, pct
+            );
+        } else {
+            println!("  {}: no states evaluated", p.name);
+        }
+        if let Some(errors) = p.error_summary() {
+            println!("  {}: {errors}", p.name);
+        }
+
+        if verbosity >= 2 && !p.depth_total.is_empty() {
+            println!("  {} by depth:", p.name);
+            for (&depth, &total) in &p.depth_total {
+                let sat = p.depth_satisfied.get(&depth).copied().unwrap_or(0);
+                let pct = if total > 0 {
+                    sat as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                };
+                println!(
+                    "    depth {:>3}: {:>6}/{:<6} ({:.1}%)",
+                    depth, sat, total, pct
+                );
+            }
+        }
+    }
+    println!();
+}
+
 fn print_violations_before_end(stats: &CheckStats) {
     if stats.violation_count == 0 {
         println!("  No invariant violations found in explored states.");
@@ -1888,17 +1952,10 @@ fn print_violations_before_end(stats: &CheckStats) {
     print_violation_breakdown(stats);
 }
 
-fn report_prepare_error(
-    error: &PrepareSpecError,
-    spec: &Spec,
-    source: &Source,
-    colors: &ColorConfig,
-) {
+fn prepare_diagnostic(error: &PrepareSpecError, spec: &Spec) -> Diagnostic {
     match error {
         PrepareSpecError::InstanceError(e) => {
-            let diag =
-                eval_error_to_diagnostic(e).with_note("error occurred while evaluating instance");
-            eprintln!("{}", diag.render_colored(source, colors));
+            eval_error_to_diagnostic(e).with_note("error occurred while evaluating instance")
         }
         PrepareSpecError::MissingConstants(missing) => {
             let names: Vec<&str> = missing.iter().map(|c| c.as_ref()).collect();
@@ -1907,66 +1964,43 @@ fn report_prepare_error(
                 .map(|c| format!("--constant {}=VALUE", c))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let diag = Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
-                .with_help(format!("provide values with {}", example));
-            eprintln!("{}", diag.render_colored(source, colors));
+            Diagnostic::error(format!("missing constant values: {}", names.join(", ")))
+                .with_help(format!("provide values with {}", example))
         }
         PrepareSpecError::AssumeViolation(idx) => {
             let assume = spec.describe_assume(*idx);
-            let diag = Diagnostic::error("ASSUME constraint evaluated to FALSE")
+            Diagnostic::error("ASSUME constraint evaluated to FALSE")
                 .with_note(format!(
                     "{assume} is not satisfied by current constant values"
                 ))
-                .with_help("check that --constant values satisfy all ASSUME constraints");
-            eprintln!("{}", diag.render_colored(source, colors));
+                .with_help("check that --constant values satisfy all ASSUME constraints")
         }
         PrepareSpecError::AssumeError(idx, e) => {
             let assume = spec.describe_assume(*idx);
-            let diag = eval_error_to_diagnostic(e)
-                .with_note(format!("error occurred while evaluating {assume}"));
-            eprintln!("{}", diag.render_colored(source, colors));
+            eval_error_to_diagnostic(e)
+                .with_note(format!("error occurred while evaluating {assume}"))
         }
         PrepareSpecError::InvalidSymmetry(name, reason) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
-                    .render_colored(source, colors)
-            );
+            Diagnostic::error(format!("SYMMETRY '{name}': {reason}"))
         }
-        PrepareSpecError::NonModelValueSymmetry(name, members) => {
-            let diag = Diagnostic::error(format!(
-                "symmetry set '{}' contains values that are not model values",
-                name
-            ))
-            .with_note(format!("not model values: {}", members.join(", ")))
-            .with_help(
-                "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
+        PrepareSpecError::NonModelValueSymmetry(name, members) => Diagnostic::error(format!(
+            "symmetry set '{}' contains values that are not model values",
+            name
+        ))
+        .with_note(format!("not model values: {}", members.join(", ")))
+        .with_help(
+            "symmetry reduction is sound only over uninterpreted, pairwise-distinct \
                  elements; make them model values in the cfg (CONSTANT S = {a, b}, or \
                  CONSTANT a = a) rather than numbers or strings"
-                    .to_string(),
-            );
-            eprintln!("{}", diag.render_colored(source, colors));
-        }
+                .to_string(),
+        ),
         PrepareSpecError::RefinementConfigError(message)
         | PrepareSpecError::ModuleParse(message)
         | PrepareSpecError::LivenessProperty(message)
         | PrepareSpecError::ConstantSubstitution(message)
-        | PrepareSpecError::FalseConstant(message) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(message).render_colored(source, colors)
-            );
-        }
-        PrepareSpecError::ConstantPostcondition(_) => {
-            eprintln!(
-                "{}",
-                Diagnostic::error(error.describe(spec)).render_colored(source, colors)
-            );
-        }
-        PrepareSpecError::MissingInit => {
-            let diag = Diagnostic::error(MISSING_INIT_MESSAGE)
-                .with_note("error occurred while evaluating Init");
-            eprintln!("{}", diag.render_colored(source, colors));
-        }
+        | PrepareSpecError::FalseConstant(message) => Diagnostic::error(message),
+        PrepareSpecError::ConstantPostcondition(_) => Diagnostic::error(error.describe(spec)),
+        PrepareSpecError::MissingInit => Diagnostic::error(MISSING_INIT_MESSAGE)
+            .with_note("error occurred while evaluating Init"),
     }
 }

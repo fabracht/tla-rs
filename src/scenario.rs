@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::ast::{Env, Expr, Spec, State, Transition, Value};
 use crate::checker::format_value;
 use crate::eval::{Definitions, EvalError, make_primed_names, next_states};
-use crate::parser::{OperatorOverrides, parse_expr_with_overrides};
+use crate::parser::{ParseError, parse_expr, parse_expr_about};
 
 #[derive(Debug, Clone)]
 pub enum ScenarioStep {
@@ -43,16 +43,19 @@ pub struct ScenarioFailure {
 }
 
 pub fn parse_scenario(input: &str) -> Result<Scenario, String> {
-    parse_scenario_with(input, &OperatorOverrides::new())
+    parse_scenario_with(input, parse_expr)
 }
 
 /// [`parse_scenario`] for `spec`: its expressions use the operators the cfg puts in place of
-/// others, as the module of `spec` does.
+/// others, and the definitions of `spec` with the name of a standard operator, as its module does.
 pub fn parse_scenario_for(input: &str, spec: &Spec) -> Result<Scenario, String> {
-    parse_scenario_with(input, &spec.operator_overrides)
+    parse_scenario_with(input, |text| parse_expr_about(text, spec))
 }
 
-fn parse_scenario_with(input: &str, overrides: &OperatorOverrides) -> Result<Scenario, String> {
+fn parse_scenario_with(
+    input: &str,
+    parse: impl Fn(&str) -> Result<Expr, ParseError>,
+) -> Result<Scenario, String> {
     let mut steps = Vec::new();
 
     for (line_num, line) in input.lines().enumerate() {
@@ -74,19 +77,17 @@ fn parse_scenario_with(input: &str, overrides: &OperatorOverrides) -> Result<Sce
                 ));
             }
             let condition = match cond_part {
-                Some(cond) if !cond.is_empty() => {
-                    match parse_expr_with_overrides(cond, overrides) {
-                        Ok(expr) => Some(expr),
-                        Err(e) => {
-                            return Err(format!(
-                                "line {}: failed to parse condition '{}': {}",
-                                line_num + 1,
-                                cond,
-                                e.message
-                            ));
-                        }
+                Some(cond) if !cond.is_empty() => match parse(cond) {
+                    Ok(expr) => Some(expr),
+                    Err(e) => {
+                        return Err(format!(
+                            "line {}: failed to parse condition '{}': {}",
+                            line_num + 1,
+                            cond,
+                            e.message
+                        ));
                     }
-                }
+                },
                 _ => None,
             };
             steps.push(ScenarioStep::Action {
@@ -95,7 +96,7 @@ fn parse_scenario_with(input: &str, overrides: &OperatorOverrides) -> Result<Sce
             });
         } else if let Some(expr_text) = line.strip_prefix("step:") {
             let expr_text = expr_text.trim();
-            match parse_expr_with_overrides(expr_text, overrides) {
+            match parse(expr_text) {
                 Ok(expr) => steps.push(ScenarioStep::Condition(expr)),
                 Err(e) => {
                     return Err(format!(
@@ -507,8 +508,16 @@ pub(crate) fn compute_changes(current: &State, next: &State, vars: &[Arc<str>]) 
 }
 
 fn format_value_compact(v: &Value) -> String {
+    stacker::maybe_grow(
+        crate::eval::STACK_RED_ZONE,
+        crate::eval::STACK_GROWTH,
+        || compact_text(v),
+    )
+}
+
+fn compact_text(v: &Value) -> String {
     match v {
-        Value::Bool(b) => b.to_string(),
+        Value::Bool(_) => format_value(v),
         Value::Int(n) => n.to_string(),
         Value::Str(s) => crate::ast::quote_string(s),
         Value::Model(m) => m.to_string(),
@@ -602,8 +611,9 @@ fn format_expr(expr: &Expr) -> String {
         Expr::Lit(Value::Bool(false)) => "FALSE".to_string(),
         Expr::Lit(Value::Int(n)) => n.to_string(),
         Expr::Lit(Value::Str(s)) => crate::ast::quote_string(s),
-        Expr::Var(name) => name.to_string(),
-        Expr::Prime(name) => format!("{}'", name),
+        Expr::Lit(value) => crate::checker::format_value(value),
+        Expr::Var(name) => crate::config::with_target_names(name),
+        Expr::Prime(name) => format!("{}'", crate::config::with_target_names(name)),
         Expr::Eq(l, r) => format!("{} = {}", format_expr(l), format_expr(r)),
         Expr::In(l, r) => format!("{} \\in {}", format_expr(l), format_expr(r)),
         Expr::And(l, r) => format!("{} /\\ {}", format_expr(l), format_expr(r)),
@@ -612,7 +622,7 @@ fn format_expr(expr: &Expr) -> String {
         Expr::Gt(l, r) => format!("{} > {}", format_expr(l), format_expr(r)),
         Expr::Lt(l, r) => format!("{} < {}", format_expr(l), format_expr(r)),
         Expr::FnApp(f, arg) => format!("{}[{}]", format_expr(f), format_expr(arg)),
-        _ => format!("{:?}", expr),
+        _ => crate::config::with_target_names(&format!("{expr:?}")),
     }
 }
 

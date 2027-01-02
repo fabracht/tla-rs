@@ -801,7 +801,7 @@ fn check_modules(
 
 #[test]
 fn tableau_engine_accepts_builtin_operators_in_atoms() {
-    let module = "---- MODULE Bits ----\n\
+    let module = "---- MODULE Masks ----\n\
         EXTENDS Naturals, Bits\n\
         VARIABLE x\n\
         Init == x = 0\n\
@@ -811,7 +811,7 @@ fn tableau_engine_accepts_builtin_operators_in_atoms() {
         Ev == <>(BitAnd(x, 2) = 2)\n\
         ====\n";
     match check_with_engine(
-        "Bits",
+        "Masks",
         module,
         Some("SPECIFICATION Spec\nPROPERTY Ev\nCHECK_DEADLOCK FALSE\n"),
     ) {
@@ -1066,6 +1066,39 @@ fn a_recursive_property_is_expanded_as_far_as_its_constants_say() {
         rejected.contains("the legacy liveness engine expands both branches"),
         "{rejected}"
     );
+}
+
+/// The condition of a recursive fairness operator can call an operator of an extended module
+/// (#698).
+#[test]
+fn a_recursive_fairness_operator_calls_an_operator_of_an_extended_module() {
+    let library = "---- MODULE Zeros ----\nEXTENDS Naturals\nZero(k) == k = 0\n====\n";
+    for engine in ENGINES {
+        for (name, base, holds) in [
+            ("ExtendedCondition", "WF_x(Next)", true),
+            ("ExtendedConditionUnfair", "TRUE", false),
+        ] {
+            let root = format!(
+                "---- MODULE {name} ----\n\
+                EXTENDS Naturals, Zeros\n\
+                VARIABLE x\n\
+                Init == x = 0\n\
+                Next == x < 3 /\\ x' = x + 1\n\
+                RECURSIVE Fair(_)\n\
+                Fair(k) == IF Zero(k) THEN {base} ELSE Fair(k - 1)\n\
+                Spec == Init /\\ [][Next]_x /\\ Fair(2)\n\
+                Done == <>(x = 3)\n\
+                ====\n"
+            );
+            let modules = [(name, root.as_str()), ("Zeros", library)];
+            let cfg = Some("SPECIFICATION Spec\nPROPERTY Done\n");
+            match check_modules(engine, &modules, cfg) {
+                CheckResult::Ok(_) if holds => {}
+                CheckResult::LivenessViolation(..) if !holds => {}
+                other => panic!("{base}, {engine:?}: {other:?}"),
+            }
+        }
+    }
 }
 
 #[test]

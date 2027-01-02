@@ -2,7 +2,7 @@
 //! constants the cfg replaces by a definition that does, which are evaluated at each use.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::Definitions;
@@ -140,12 +140,41 @@ pub(crate) fn varies_in_search(
     reaches(expr, defs, replacements, &is_search_data)
 }
 
+/// Whether the value of `expr` depends on `TLCGet("level")`, other than through a constant that
+/// the cfg replaces, which has one value on both sides of a step.
+pub(super) fn reads_level(expr: &Expr, defs: &Definitions) -> bool {
+    let is_level = |part: &Expr| match part {
+        Expr::TLCGet(key) => match key.as_ref() {
+            Expr::Lit(Value::Str(key)) => key.as_ref() == "level",
+            Expr::Lit(_) => false,
+            _ => true,
+        },
+        _ => false,
+    };
+    finds_outside(expr, defs, &[], &is_level, &|part| {
+        matches!(part, Expr::ReplacedConstant(..))
+    })
+}
+
+/// Whether the value of `expr` depends on `Trace`, as [`reads_level`] on the level.
+pub(super) fn reads_trace(expr: &Expr, defs: &Definitions) -> bool {
+    let is_trace = |part: &Expr| matches!(part, Expr::TLCExt(TlcExtOperator::Trace, _));
+    finds_outside(expr, defs, &[], &is_trace, &|part| {
+        matches!(part, Expr::ReplacedConstant(..))
+    })
+}
+
 /// Whether `expr` can have different values, or an effect each time, for the copies of a
 /// state that one step generates. The level, the configuration and the `Trace` are the same
 /// for all of them, while a register, any other statistic, a random element and the time can
 /// change from one copy to the next.
 pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
-    reaches(expr, defs, &[], &|part| match part {
+    reaches(expr, defs, &[], &varies_itself_within_step)
+}
+
+/// Whether `part` varies within a step by what it itself is ([`varies_within_step`]).
+pub(crate) fn varies_itself_within_step(part: &Expr) -> bool {
+    match part {
         Expr::TLCGet(key) => !matches!(
             key.as_ref(),
             Expr::Lit(Value::Str(key)) if matches!(key.as_ref(), "level" | "config")
@@ -158,7 +187,7 @@ pub(crate) fn varies_within_step(expr: &Expr, defs: &Definitions) -> bool {
         | Expr::JavaTime
         | Expr::SystemTime => true,
         _ => false,
-    })
+    }
 }
 
 /// Whether `expr` reads or writes what the search leaves behind: the statistics of
@@ -185,6 +214,136 @@ pub(crate) fn uses_run_dependent_builtin(expr: &Expr, defs: &Definitions) -> boo
     })
 }
 
+/// The registers of `TLCSet` that some expressions read.
+pub(crate) enum ReadRegisters {
+    /// Any of them: an expression computes which one it reads.
+    Any,
+    Named(BTreeSet<Value>),
+}
+
+impl ReadRegisters {
+    /// Those that `exprs` read.
+    pub(crate) fn of<'a>(exprs: impl IntoIterator<Item = &'a Expr>, defs: &Definitions) -> Self {
+        let named = RefCell::new(BTreeSet::new());
+        let is_computed = |part: &Expr| {
+            let key = match part {
+                Expr::TLCGet(key) => key.as_ref(),
+                Expr::TLCExt(TlcExtOperator::GetOrDefault, args) => match args.first() {
+                    Some(key) => key,
+                    None => return false,
+                },
+                _ => return false,
+            };
+            match key {
+                Expr::Lit(Value::Str(name)) if !name.starts_with("s:") => false,
+                Expr::Lit(name) => {
+                    named.borrow_mut().insert(name.clone());
+                    false
+                }
+                _ => true,
+            }
+        };
+        match exprs
+            .into_iter()
+            .any(|expr| reaches(expr, defs, &[], &is_computed))
+        {
+            true => Self::Any,
+            false => Self::Named(named.into_inner()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Named(names) if names.is_empty())
+    }
+
+    /// The registers of `all` that are read.
+    pub(crate) fn among(&self, mut all: BTreeMap<Value, Value>) -> BTreeMap<Value, Value> {
+        if let Self::Named(names) = self {
+            all.retain(|name, _| names.contains(name));
+        }
+        all
+    }
+}
+
+/// Whether `expr` makes a random choice, through what it uses as well, and its value depends on
+/// nothing else that changes in a run: a variable of `vars`, an action, a register or the time.
+pub(crate) fn is_random_constant(expr: &Expr, vars: &[Arc<str>], defs: &Definitions) -> bool {
+    let chooses = |part: &Expr| matches!(part, Expr::RandomElement(_));
+    reaches(expr, defs, &[], &chooses)
+        && !reaches(expr, defs, &[], &|part| {
+            is_changing(part) || matches!(part, Expr::Var(name) if vars.contains(name))
+        })
+}
+
+/// Whether the value of `expr` can change in a run by what `expr` itself is, other than a name
+/// or a random choice.
+pub(crate) fn is_changing(expr: &Expr) -> bool {
+    is_search_data(expr)
+        || matches!(
+            expr,
+            Expr::JavaTime
+                | Expr::SystemTime
+                | Expr::Prime(_)
+                | Expr::Unchanged(_)
+                | Expr::EnabledOp(_)
+                | Expr::InstanceEnabled(..)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::ActionCompose(..)
+                | Expr::Always(_)
+                | Expr::Eventually(_)
+                | Expr::LeadsTo(..)
+                | Expr::WeakFairness(..)
+                | Expr::StrongFairness(..)
+                | Expr::Unparsed(_)
+        )
+}
+
+/// What an expression reads that can change in a step.
+pub(crate) struct StateReads {
+    pub(crate) variables: Vec<Arc<str>>,
+    /// Whether it reads what [`reads_search_data`] looks for.
+    pub(crate) search_data: bool,
+    /// Whether a prime is written in it other than under an `ENABLED`, so that it may have no
+    /// value in one state.
+    pub(crate) next_state: bool,
+}
+
+/// What `expr`, through what it uses as well, reads of the state whose variables are `vars` and
+/// of the search, or `None` if a step changes neither. A constant that the cfg replaces has one
+/// value on both sides of a step, also when its definition reads the search.
+pub(crate) fn state_reads(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+) -> Option<StateReads> {
+    let is_replaced = |part: &Expr| matches!(part, Expr::ReplacedConstant(..));
+    let is_primed = |part: &Expr| {
+        matches!(
+            part,
+            Expr::Prime(_)
+                | Expr::Unchanged(_)
+                | Expr::BoxAction(..)
+                | Expr::DiamondAction(..)
+                | Expr::ActionCompose(..)
+        )
+    };
+    let has_own_step = |part: &Expr| {
+        is_replaced(part) || matches!(part, Expr::EnabledOp(_) | Expr::InstanceEnabled(..))
+    };
+    let used = uses_outside(expr, defs, &[], &|_| false, &is_replaced).1;
+    let reads = StateReads {
+        variables: vars
+            .iter()
+            .filter(|var| used.iter().any(|name| name.names(var)))
+            .cloned()
+            .collect(),
+        search_data: finds_outside(expr, defs, &[], &reads_search_itself, &is_replaced),
+        next_state: finds_outside(expr, defs, &[], &is_primed, &has_own_step),
+    };
+    (reads.search_data || !reads.variables.is_empty()).then_some(reads)
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,
@@ -194,6 +353,26 @@ pub(crate) fn calls_instance(
     reaches(expr, defs, replacements, &|part| {
         matches!(part, Expr::QualifiedCall(..))
     })
+}
+
+/// The names that `expr` uses and that neither it nor one of `params` binds, instances among them.
+pub(crate) fn free_names(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Arc<str>> {
+    free_uses(expr, params)
+        .into_iter()
+        .map(|used| used.instance.unwrap_or(used.name))
+        .collect()
+}
+
+/// [`free_names`] with the operators that `expr` uses of instances.
+pub(crate) fn free_uses(expr: &Expr, params: &[Arc<str>]) -> BTreeSet<Use> {
+    let mut search = Search {
+        is_sought: &|_| false,
+        is_left_out: &|_| false,
+        pending: Vec::new(),
+        in_constant: false,
+    };
+    search.finds(expr, &mut params.to_vec());
+    search.pending.into_iter().collect()
 }
 
 fn reads_search_itself(expr: &Expr) -> bool {
@@ -218,15 +397,39 @@ fn reaches(
     replacements: &[(Arc<str>, Arc<str>)],
     is_sought: &dyn Fn(&Expr) -> bool,
 ) -> bool {
+    finds_outside(expr, defs, replacements, is_sought, &|_| false)
+}
+
+/// [`reaches`] without looking into the parts that `is_left_out` holds for.
+fn finds_outside(
+    expr: &Expr,
+    defs: &Definitions,
+    replacements: &[(Arc<str>, Arc<str>)],
+    is_sought: &dyn Fn(&Expr) -> bool,
+    is_left_out: &dyn Fn(&Expr) -> bool,
+) -> bool {
+    uses_outside(expr, defs, replacements, is_sought, is_left_out).0
+}
+
+/// [`finds_outside`] with the names used by what it looked into, which is all if it found nothing.
+fn uses_outside(
+    expr: &Expr,
+    defs: &Definitions,
+    replacements: &[(Arc<str>, Arc<str>)],
+    is_sought: &dyn Fn(&Expr) -> bool,
+    is_left_out: &dyn Fn(&Expr) -> bool,
+) -> (bool, BTreeSet<Use>) {
     let mut search = Search {
         is_sought,
+        is_left_out,
         pending: Vec::new(),
+        in_constant: false,
     };
+    let mut seen: BTreeSet<Use> = BTreeSet::new();
     if search.finds(expr, &mut Vec::new()) {
-        return true;
+        return (true, seen);
     }
     let mut instances = GivenInstances::default();
-    let mut seen: BTreeSet<Use> = BTreeSet::new();
     while let Some(used) = search.pending.pop() {
         if !seen.insert(used.clone()) {
             continue;
@@ -240,16 +443,17 @@ fn reaches(
         };
         if let Some((params, body)) = found {
             let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
+            search.in_constant = used.in_constant;
             if search.finds(&body, &mut bound) {
-                return true;
+                return (true, seen);
             }
         } else if used.instance.is_none() {
             let replacement = replacements.iter().find(|(name, _)| *name == used.name);
-            let target = replacement.map(|(_, target)| Use::of_name(target));
+            let target = replacement.map(|(_, target)| Use::of_name(target, used.in_constant));
             search.pending.extend(target);
         }
     }
-    false
+    (false, seen)
 }
 
 /// The definitions of the instances of the run that have parameters, each given arguments
@@ -288,34 +492,60 @@ impl GivenInstances {
 /// A name an expression uses that nothing in the expression binds, or an operator of an
 /// instance, with the bound names that the instance reads when a `LET` declares it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
-    instance: Option<Arc<str>>,
-    name: Arc<str>,
-    bound: BTreeSet<Arc<str>>,
+pub(crate) struct Use {
+    pub(crate) instance: Option<Arc<str>>,
+    pub(crate) name: Arc<str>,
+    pub(crate) bound: BTreeSet<Arc<str>>,
+    /// Whether an [`Expr::RandomConstant`] uses it, whose choices do not change in the run.
+    pub(crate) in_constant: bool,
 }
 
 impl Use {
-    fn of_name(name: &Arc<str>) -> Self {
+    pub(crate) fn of_name(name: &Arc<str>, in_constant: bool) -> Self {
         Self {
             instance: None,
             name: name.clone(),
             bound: BTreeSet::new(),
+            in_constant,
         }
+    }
+
+    /// The use as an expression, without the arguments of an operator.
+    pub(crate) fn expr(&self) -> Expr {
+        match &self.instance {
+            Some(path) => {
+                let instance = Box::new(Expr::Var(path.clone()));
+                Expr::QualifiedCall(instance, self.name.clone(), Vec::new())
+            }
+            None => Expr::Var(self.name.clone()),
+        }
+    }
+
+    /// Whether this is a use of the variable, constant or definition `name`.
+    fn names(&self, name: &Arc<str>) -> bool {
+        self.instance.is_none() && self.name == *name
     }
 }
 
 struct Search<'a> {
     is_sought: &'a dyn Fn(&Expr) -> bool,
+    is_left_out: &'a dyn Fn(&Expr) -> bool,
     /// What the expressions looked at use.
     pending: Vec<Use>,
+    /// [`Use::in_constant`] of the expression looked at.
+    in_constant: bool,
 }
 
 impl Search<'_> {
     /// Whether `is_sought` holds for a part of `expr`, inside binders of the names in
     /// `bound`. If not, what `expr` uses is pending.
     fn finds(&mut self, expr: &Expr, bound: &mut Vec<Arc<str>>) -> bool {
+        if (self.is_left_out)(expr) {
+            return false;
+        }
         let outside = bound.len();
-        let found = (self.is_sought)(expr) || self.finds_inside(expr, bound);
+        let is_fixed = self.in_constant && matches!(expr, Expr::RandomElement(_));
+        let found = (!is_fixed && (self.is_sought)(expr)) || self.finds_inside(expr, bound);
         bound.truncate(outside);
         found
     }
@@ -347,6 +577,12 @@ impl Search<'_> {
                 bound.truncate(outside);
                 in_binding || self.finds_with(name, body, bound)
             }
+            Expr::RandomConstant(_, _, body) => {
+                let outside = std::mem::replace(&mut self.in_constant, true);
+                let found = self.finds(body, bound);
+                self.in_constant = outside;
+                found
+            }
             Expr::QualifiedCall(instance, operator, args) => {
                 if let Expr::Var(alias) | Expr::FnCall(alias, _) = instance.as_ref() {
                     let reads_bound = names_let_instance(instance);
@@ -354,6 +590,7 @@ impl Search<'_> {
                         instance: Some(alias.clone()),
                         name: operator.clone(),
                         bound: bound.iter().filter(|_| reads_bound).cloned().collect(),
+                        in_constant: self.in_constant,
                     });
                 }
                 let given = match instance.as_ref() {
@@ -367,7 +604,9 @@ impl Search<'_> {
             }
             _ => {
                 let free = names_of(expr).iter().filter(|name| !bound.contains(name));
-                self.pending.extend(free.map(Use::of_name));
+                let in_constant = self.in_constant;
+                self.pending
+                    .extend(free.map(|name| Use::of_name(name, in_constant)));
                 let mut found = false;
                 for_each_part(expr, &mut |part| found = found || self.finds(part, bound));
                 found

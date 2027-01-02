@@ -130,7 +130,7 @@ fn a_module_defines_an_operator_and_an_infix_operator_of_one_name() {
                 "a \\preceq b == a <= b\npreceq(a, b) == a > b",
                 "1 \\preceq 2, preceq(1, 2)",
             ),
-            "true, false",
+            "TRUE, FALSE",
         ),
         (
             spec(
@@ -138,7 +138,7 @@ fn a_module_defines_an_operator_and_an_infix_operator_of_one_name() {
                 "preceq(a, b) == a > b\na \\preceq b == a <= b",
                 "1 \\preceq 2, preceq(1, 2)",
             ),
-            "true, false",
+            "TRUE, FALSE",
         ),
         (
             spec(
@@ -154,7 +154,7 @@ fn a_module_defines_an_operator_and_an_infix_operator_of_one_name() {
                 "a \\preceq b == a <= b\npreceq(a, b) == a > b\nA(f(_, _)) == f(1, 2)",
                 "A(preceq), A(\\preceq)",
             ),
-            "false, true",
+            "FALSE, TRUE",
         ),
         (
             spec(
@@ -228,7 +228,7 @@ fn an_instance_shows_both() {
                 "I!leq(1, 2), I!\\leq(1, 2)",
             )
             .among(&[("M", "EXTENDS Naturals\nleq(a, b) == a > b")]),
-            "false, true",
+            "FALSE, TRUE",
         ),
         (
             spec(
@@ -441,18 +441,18 @@ fn one_does_not_define_the_other() {
     assert_refused(&[
         (
             spec("only_identifier", "preceq(a, b) == a + b", "1 \\preceq 2"),
-            NOT_EVALUATED,
-            "undefined custom operator: \\preceq",
+            REFUSED,
+            "Unknown operator `\\preceq`",
         ),
         (
             spec("only_infix", "a \\preceq b == a + b", "preceq(1, 2)"),
-            NOT_EVALUATED,
-            "undefined variable `preceq`",
+            REFUSED,
+            "Unknown operator `preceq`",
         ),
         (
             spec("only_infix_of_instance", "I == INSTANCE M", "I!o(1, 2)")
                 .among(&[("M", "EXTENDS Naturals\na \\o b == a + b")]),
-            NOT_EVALUATED,
+            REFUSED,
             "operator o not found in instance I",
         ),
         (

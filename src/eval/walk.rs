@@ -34,7 +34,7 @@ use super::enumerate::Generated;
 use super::error::{EvalError, Result};
 use super::expansions::{Expansion, NamedDisjunct, Part, part_of, with_resolved_instance};
 use super::global_state::{ConstantValue, constant_value, constants_are_named, without_effects};
-use super::helpers::{eval_bool, eval_elements, get_nested, update_nested_value};
+use super::helpers::{eval_bool, eval_elements, get_nested};
 use super::search_reads::{after_replacement, within_replacement};
 use super::state::env_to_next_state;
 use crate::ast::{Env, Expr, Transition, Value};
@@ -211,7 +211,7 @@ impl WalkCtx<'_> {
     ) -> Option<(Arc<str>, Vec<Expr>)> {
         match self.phase {
             Phase::Next => prime_target(expr, self.vars, self.defs, journal),
-            Phase::Init => init_target(expr, self.vars),
+            Phase::Init => init_target(expr, self.vars, self.defs, journal),
         }
     }
 }
@@ -224,9 +224,35 @@ impl WalkCtx<'_> {
 /// the definition of the replaced constant it names ends: what follows is not nested in it.
 enum Cont<'a> {
     Nil,
+    /// Records that a condition holds, for [`holds_in_steps`] and a `\A` that [`assigns_nothing`].
+    Holds(&'a Cell<bool>),
     Cons(&'a Expr, usize, &'a Cont<'a>),
     Slice(&'a [Expr], usize, &'a Cont<'a>),
     AfterReplacement(&'a Arc<str>, &'a Cont<'a>),
+}
+
+/// How a `\A` is walked.
+#[derive(Clone, Copy)]
+enum Universals {
+    /// As the conjunction of its elements: it can assign, or what follows can have another value
+    /// or an effect for each way it holds.
+    Conjunctions,
+    /// Once, when it is found to assign nothing ([`assigns_nothing`]).
+    Asked,
+    /// Once, as part of one that assigns nothing.
+    Conditions,
+}
+
+impl Universals {
+    /// How those of the initial predicate `init` are walked.
+    fn of_init(init: &Expr, ctx: &WalkCtx<'_>) -> Self {
+        let varies = ctx.side_effects.get()
+            || super::search_reads::uses_run_dependent_builtin(init, ctx.defs);
+        match varies {
+            true => Self::Conjunctions,
+            false => Self::Asked,
+        }
+    }
 }
 
 /// The mutable state of one walk: the label to attribute to each successor, the
@@ -240,6 +266,7 @@ enum Cont<'a> {
 /// context; the journal reconstructs that with one flat env. See `discharge`.
 struct Run<'r> {
     action: Option<Arc<str>>,
+    universals: Universals,
     results: &'r mut Vec<Transition>,
     journal: Vec<(Arc<str>, Option<Value>)>,
     /// The `LET` operators defined around the expression walked: a call of one
@@ -248,16 +275,12 @@ struct Run<'r> {
     /// How many operators of instances were entered on the way to the expression walked: a
     /// definition of one can use what is bound around the instance.
     instances: usize,
-    /// The `(state key, key path)` pairs already assigned on the current branch.
-    /// A second assignment to the same path is a *constraint* (compare), not an
-    /// overwrite — `f'[1] = 5 /\ f'[1] = 6` is unsatisfiable, and a `\A` that
-    /// sets every index must not be silently overwritten by a later `f'[i] = e`.
-    assigned_paths: Vec<(Arc<str>, Vec<Value>)>,
-    /// State keys bound as a *whole* on this branch (`f' = g`, `f' \in S`, or an
-    /// `UNCHANGED f`). A later indexed reference to such a key is a constraint on
-    /// the value already there, not an overwrite — `f' = g /\ f'[1] = 5` requires
-    /// `g[1] = 5`, it does not rebind index 1 to 5.
-    fully_assigned: Vec<Arc<str>>,
+    /// What the current branch requires of parts of variables that had no next value yet,
+    /// `f'[1] = 5`. It does not give `f` a next value, whose other parts are not known: it is
+    /// a condition on the one that a later conjunct gives.
+    required_parts: Vec<RequiredPart>,
+    /// The state keys that the `UNCHANGED`s on this branch gave a value.
+    unchanged: Vec<Arc<str>>,
     /// With `WalkCtx::partial_successors`, the indices of the variables each
     /// result left unassigned, in the order of `results`.
     unassigned: Vec<Vec<usize>>,
@@ -265,6 +288,26 @@ struct Run<'r> {
     /// walk, as TLC's search for an enabled step does.
     stop_at: Option<&'r StopAt<'r>>,
     stopped: bool,
+}
+
+/// The value that the part at `path` of the variable `key` has to have.
+struct RequiredPart {
+    key: Arc<str>,
+    path: Vec<Value>,
+    value: Value,
+}
+
+impl Run<'_> {
+    /// Whether `value`, which the variable `key` is about to get, has the parts that this
+    /// branch requires.
+    fn has_required_parts(&self, key: &Arc<str>, value: &Value) -> Result<bool> {
+        for part in self.required_parts.iter().filter(|part| part.key == *key) {
+            if !values_equal(&get_nested(value, &part.path)?, &part.value)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// What becomes of a successor that was just produced.
@@ -310,12 +353,13 @@ pub(crate) fn walk_next(
 ) -> Result<bool> {
     let mut run = Run {
         action,
+        universals: Universals::Conjunctions,
         results,
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -349,12 +393,13 @@ pub(crate) fn walk_init(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::of_init(init, &ctx),
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at,
         stopped: false,
@@ -400,12 +445,13 @@ pub(crate) fn walk_action_enabled(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::Conjunctions,
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at: None,
         stopped: false,
@@ -416,7 +462,7 @@ pub(crate) fn walk_action_enabled(
 
 /// Every successor of `action` from the current state, the successors
 /// `ENABLED <<A>>_v` evaluates `v` on, each with the indices of the variables it
-/// leaves unassigned (which keep their values in the state).
+/// leaves unassigned (which keep their values in the state, and are FALSE there without one).
 pub(crate) fn walk_action_successors(
     action: &Expr,
     env: &mut Env,
@@ -438,12 +484,13 @@ pub(crate) fn walk_action_successors(
     let mut results = Vec::new();
     let mut run = Run {
         action: None,
+        universals: Universals::Conjunctions,
         results: &mut results,
         journal: Vec::new(),
         local_operators: Vec::new(),
         instances: 0,
-        assigned_paths: Vec::new(),
-        fully_assigned: Vec::new(),
+        required_parts: Vec::new(),
+        unchanged: Vec::new(),
         unassigned: Vec::new(),
         stop_at: Some(stop_at),
         stopped: false,
@@ -491,7 +538,7 @@ fn walk_replacement(
     run: &mut Run<'_>,
 ) -> Result<()> {
     let written = match definition {
-        Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx, run) => {
+        Expr::Var(name) if ctx.side_effects.get() && !rest_is_condition(env, ctx) => {
             ctx.defs.get(name)
         }
         _ => None,
@@ -516,6 +563,18 @@ fn walk_inner(
     ctx: &WalkCtx<'_>,
     run: &mut Run<'_>,
 ) -> Result<()> {
+    if let Expr::Let(name, binding, argument) = node
+        && let Some(place) = super::once::place_of(name, binding)
+        && !(generates_states(ctx) && super::once::is_known(place, env))
+        && !rest_is_condition(env, ctx)
+    {
+        return walk(argument, cont, env, ctx, run);
+    }
+    if let Expr::Eq(left, right) = node
+        && let Some((name, _)) = first_assignment(left, env, ctx)
+    {
+        return assign_or_constrain(name, &[], right, cont, env, ctx, run);
+    }
     let part = match node {
         Expr::And(_, _) => None,
         _ => ctx.part(node),
@@ -527,10 +586,30 @@ fn walk_inner(
             Some(part) => part.primes(|| contains_prime_ref(node, ctx.defs)),
             None => contains_prime_ref(node, ctx.defs),
         };
+    let is_branching = matches!(
+        node,
+        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::Forall(_, _, _)
+    );
+    let holds_argument = || {
+        (ctx.side_effects.get() || super::once::any_place())
+            && !rest_is_condition(env, ctx)
+            && has_argument_as_step(node, ctx.defs)
+    };
+    let holds_argument = primeless && holds_argument();
     let walks_primeless = primeless
-        && ctx.side_effects.get()
-        && branches_as_action(node, ctx.defs, &mut Vec::new())
-        && branch_runs_side_effect(node, cont, ctx);
+        && (holds_argument
+            || (ctx.side_effects.get()
+                && branches_as_action(node, ctx.defs)
+                && branch_runs_side_effect(node, cont, ctx)));
+    if holds_argument
+        && is_made_of_steps(node)
+        && !(branch_runs_side_effect(node, cont, ctx) && branches_as_action(node, ctx.defs))
+    {
+        return match holds_in_steps(node, env, ctx, run)? {
+            true => advance(cont, env, ctx, run),
+            false => Ok(()),
+        };
+    }
     if primeless
         && !walks_primeless
         && let Ok(b) = eval_bool(node, env, ctx.defs)
@@ -541,8 +620,9 @@ fn walk_inner(
             Ok(())
         };
     }
-    if matches!(node, Expr::Or(_, _) | Expr::Exists(_, _, _))
-        && every_variable_assigned(env, ctx, run)
+    if is_branching
+        && !walks_primeless
+        && every_variable_assigned(env, ctx)
         && (ctx.phase == Phase::Init
             || ((run.action.is_some() || !may_label(node, ctx.defs))
                 && !branch_runs_side_effect(node, cont, ctx)))
@@ -608,6 +688,7 @@ fn walk_inner(
                     let call = Expr::FnCall(name.clone(), variables.args.clone());
                     return variables.inside(env, |env| walk(&call, cont, env, ctx, run));
                 }
+                let (args, _places) = super::once::evaluated_once(params, body, args, env, defs);
                 let subs: Vec<(Arc<str>, Expr)> =
                     params.iter().cloned().zip(args.iter().cloned()).collect();
                 let bound = match params.iter().any(|param| is_read_by_instance(param, body))
@@ -636,6 +717,9 @@ fn walk_inner(
             walk(&infix_call(name, left, right), cont, env, ctx, run)
         }
         Expr::LabeledAction(_, inner) => walk(inner, cont, env, ctx, run),
+        Expr::ReplacedConstant(..) if super::global_state::is_in_next_state() => {
+            walk_bool(node, cont, env, ctx, run)
+        }
         Expr::ReplacedConstant(name, definition) => {
             let cont = Cont::AfterReplacement(name, cont);
             within_replacement(name, definition, || {
@@ -674,6 +758,19 @@ fn walk_inner(
                     }
                 })
                 .collect();
+            if assigns_nothing(node, part, env, ctx, run) {
+                let mut outcome = Ok(());
+                for item in &items {
+                    let holds = Cell::new(false);
+                    let around = std::mem::replace(&mut run.universals, Universals::Conditions);
+                    outcome = walk(item, &Cont::Holds(&holds), env, ctx, run).and(outcome);
+                    run.universals = around;
+                    if !holds.get() {
+                        return outcome;
+                    }
+                }
+                return advance(cont, env, ctx, run).and(outcome);
+            }
             let mark = run.journal.len();
             advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
         }
@@ -692,7 +789,14 @@ fn walk_inner(
                 _ => equations(),
             };
             let mark = run.journal.len();
-            advance(&Cont::Slice(&items, mark, cont), env, ctx, run)
+            let assigned = assign_unchanged(&items, env, ctx, run);
+            let walked = advance(&Cont::Slice(&items[assigned..], mark, cont), env, ctx, run);
+            for _ in 0..assigned {
+                if let Some(key) = run.unchanged.pop() {
+                    env.remove(&key);
+                }
+            }
+            walked
         }
 
         Expr::If(c, t, e) => {
@@ -721,6 +825,9 @@ fn walk_inner(
         }
 
         Expr::Let(name, binding, body) => {
+            if super::once::place_of(name, binding).is_some() {
+                return walk_bool(node, cont, env, ctx, run);
+            }
             if let Some((params, op_body)) = let_definition(binding) {
                 let scope = || {
                     let mut merged = ctx.defs.clone();
@@ -773,6 +880,12 @@ fn walk_inner(
                 if !super::ast_utils::let_reaches_primed(name, binding, body, ctx.defs) {
                     return walk_with_value(name, value, body, cont, env, ctx, run);
                 }
+                if let Some(operator) =
+                    super::ast_utils::operator_primed_by_instance(name, binding, body, ctx.defs)
+                {
+                    let bound = Expr::Let(name.clone(), Box::new(operator), body.clone());
+                    return walk(&bound, cont, env, ctx, run);
+                }
                 let subs = [(name.clone(), (**binding).clone())];
                 let (body, read) = crate::substitution::called(body, &subs, &|_| false);
                 return match read.first() {
@@ -787,6 +900,20 @@ fn walk_inner(
         Expr::Eq(l, r) => walk_eq(node, l, r, cont, env, ctx, run),
 
         Expr::In(elem, set) => walk_in(node, elem, set, cont, env, ctx, run),
+
+        Expr::Subset(subset, whole)
+            if let Some((name, keys)) = ctx.assign_target(subset, &run.journal)
+                && keys.is_empty()
+                && env.get(&ctx.key_for(&name)).is_none() =>
+        {
+            let is_member = || Expr::In(subset.clone(), Box::new(Expr::Powerset(whole.clone())));
+            let expand = || Some(Expansion::Body(Rc::new(is_member())));
+            let member = match part.and_then(|part| part.expansion(expand)) {
+                Some(Expansion::Body(member)) => member,
+                _ => Rc::new(is_member()),
+            };
+            walk(&member, cont, env, ctx, run)
+        }
 
         _ => walk_bool(node, cont, env, ctx, run),
     }
@@ -838,26 +965,38 @@ fn kept_call(part: &Part, node: &Expr, ctx: &WalkCtx<'_>, run: &Run<'_>) -> Opti
         return None;
     }
     let (params, body) = ctx.defs.get(name)?;
-    kept_body(part, (params, body), args, (ctx.defs, ctx.defs))
+    let grows =
+        || args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, ctx.defs);
+    kept_body(part, (params, body), args, (ctx.defs, ctx.defs), grows)
+}
+
+/// Whether `arg` of a recursive call is an operation on names, which would nest one level deeper
+/// at each call that is kept for every state: the names have no value there.
+fn grows_when_kept(arg: &Expr) -> bool {
+    is_operation(arg) && !names_nothing(arg) && is_plain_operation(arg, &|_| true)
 }
 
 /// The body of an operator with `args`, the arguments of the call `part`, in place of its
-/// parameters, if it can be the same in every state. `defs` are the definitions the arguments
+/// parameters, if it can be the same in every state and the arguments do not grow with each
+/// call, as `grows` tells. `defs` are the definitions the arguments
 /// are evaluated in and those of the body.
 fn kept_body(
     part: &Part,
     (params, body): (&[Arc<str>], &Arc<Expr>),
     args: &[Expr],
     defs: (&Definitions, &Definitions),
+    grows: impl FnOnce() -> bool,
 ) -> Option<Rc<Expr>> {
     let expand = || {
-        if !is_free_of_let_instances(params, body, args)
+        if grows()
+            || !is_free_of_let_instances(params, body, args)
             || ArgumentVariables::are_possible(params, body, args, defs)
+            || args.iter().any(|arg| super::once::may_vary(arg, defs.0))
         {
             return None;
         }
-        let subs: Vec<(Arc<str>, Expr)> =
-            params.iter().cloned().zip(args.iter().cloned()).collect();
+        let args = args.iter().map(|arg| number_or_written(arg, defs.0));
+        let subs: Vec<(Arc<str>, Expr)> = params.iter().cloned().zip(args).collect();
         Some(Expansion::Body(Rc::new(substitute_expr(body, &subs))))
     };
     match part.expansion(expand)? {
@@ -917,25 +1056,49 @@ fn walk_unevaluated(
     walked
 }
 
-/// Whether every state variable of the phase is bound as a whole on this
-/// branch, so the rest of the action is a condition TLC evaluates as an ordinary
-/// boolean: a variable assigned only at some indices (`f'[1] = 1`) is not.
-fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
-    ctx.vars.iter().all(|var| {
-        let key = ctx.key_for(var);
-        env.contains_key(&key)
-            && (run.fully_assigned.contains(&key)
-                || !run
-                    .assigned_paths
-                    .iter()
-                    .any(|(path_key, _)| *path_key == key))
-    })
+/// Whether every state variable of the phase has a value on this branch, so the rest of the
+/// action is a condition TLC evaluates as an ordinary boolean.
+fn every_variable_assigned(env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    (ctx.vars.iter()).all(|var| env.contains_key(&ctx.key_for(var)))
+}
+
+/// Whether `node`, a `\A` of an initial predicate, reads only variables that have a value on
+/// this branch. It gives no variable one then, so the rest is the same for every way it holds and
+/// is walked once. Each element is still walked, because TLC reports an error in a disjunct after
+/// a true one, once it has met what follows the true one. `part` is what is kept of `node`: one that
+/// is made anew for each state, as in an instance with parameters, is not asked, which would search
+/// it each time.
+fn assigns_nothing(
+    node: &Expr,
+    part: Option<&Part>,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> bool {
+    match (run.universals, part) {
+        _ if super::once::any_place() => false,
+        (Universals::Conditions, _) => true,
+        (Universals::Asked, Some(part)) => {
+            let is_read = |var: &&Arc<str>| {
+                super::ast_utils::reads_variables(node, std::slice::from_ref(var), ctx.defs)
+            };
+            part.read_variables(|| ctx.vars.iter().filter(is_read).cloned().collect())
+                .iter()
+                .all(|var| env.contains_key(var))
+        }
+        (Universals::Asked, None) | (Universals::Conjunctions, _) => false,
+    }
 }
 
 /// Whether a definition reached here is evaluated as a condition whatever it does: TLC
 /// generates a state and has assigned every variable. `ENABLED` walks the rest too.
-fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>, run: &Run<'_>) -> bool {
-    ctx.require_total && !ctx.partial_successors && every_variable_assigned(env, ctx, run)
+fn rest_is_condition(env: &Env, ctx: &WalkCtx<'_>) -> bool {
+    generates_states(ctx) && every_variable_assigned(env, ctx)
+}
+
+/// Whether the walk generates states, not the witnesses of an `ENABLED`.
+fn generates_states(ctx: &WalkCtx<'_>) -> bool {
+    ctx.require_total && !ctx.partial_successors
 }
 
 /// Whether walking `node` could name the action of the transition it yields,
@@ -964,7 +1127,8 @@ fn may_label(node: &Expr, defs: &Definitions) -> bool {
 /// The value of `node` if it is the use of a definition that TLC has one for instead of
 /// walking it. In a specification with a side effect the parser leaves the use of each
 /// definition that can be a constant as a name, so a formula that is equal to the body of one
-/// is not taken for it.
+/// is not taken for it. What the cfg puts in the place of a definition is walked as it is
+/// written, unless [`rest_is_condition`].
 fn value_of_definition_used(
     node: &Expr,
     env: &mut Env,
@@ -980,7 +1144,14 @@ fn value_of_definition_used(
                 && !run.local_operators.contains(name)
                 && !matches!(body.as_ref(), Expr::ReplacedConstant(..)) =>
         {
-            value_of_constant(body, env, ctx, run)
+            match (
+                crate::config::is_target_copy(name),
+                rest_is_condition(env, ctx),
+            ) {
+                (true, false) => Ok(None),
+                (true, true) => eval_bool(body, env, ctx.defs).map(Some),
+                (false, _) => value_of_constant(body, env, ctx, run),
+            }
         }
         _ => Ok(None),
     }
@@ -1012,7 +1183,7 @@ fn value_of_constant(
     run: &Run<'_>,
 ) -> Result<Option<bool>> {
     let evaluate = |env: &mut Env| {
-        let is_constant = branches_as_action(body, ctx.defs, &mut Vec::new())
+        let is_constant = branches_as_action(body, ctx.defs)
             && !varies_in_run(body, ctx.vars, ctx.defs)
             && !uses_let_instance_that_varies(body, ctx.defs);
         if !is_constant {
@@ -1033,7 +1204,7 @@ fn value_of_constant(
     };
     match value {
         ConstantValue::Known(value) => Ok(Some(value)),
-        ConstantValue::SetsRegister if rest_is_condition(env, ctx, run) => {
+        ConstantValue::SetsRegister if rest_is_condition(env, ctx) => {
             eval_bool(body, env, ctx.defs).map(Some)
         }
         ConstantValue::SetsRegister | ConstantValue::Varies => Ok(None),
@@ -1089,7 +1260,7 @@ fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> b
     let mut runs = performs_side_effect(node, defs);
     while !runs {
         match current {
-            Cont::Nil => break,
+            Cont::Nil | Cont::Holds(_) => break,
             Cont::Cons(head, _, tail) => {
                 runs = performs_side_effect(head, defs);
                 current = tail;
@@ -1104,46 +1275,260 @@ fn branch_runs_side_effect(node: &Expr, cont: &Cont<'_>, ctx: &WalkCtx<'_>) -> b
     runs
 }
 
-/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position:
-/// through conjunctions, `\A`, the branches of `IF`/`CASE`, the conclusion of
-/// `=>`, `LET`, labels, operator calls and instance operators (assumed to).
-fn branches_as_action(node: &Expr, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+/// Whether walking `node` in `Next` reaches a `\/` or `\E` in action position
+/// ([`reaches_as_action`]) or an instance operator (assumed to).
+fn branches_as_action(node: &Expr, defs: &Definitions) -> bool {
+    let branches = |part: &Expr| {
+        matches!(
+            part,
+            Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..)
+        )
+    };
+    reaches_with_steps(|reached| reaches_as_action(node, &branches, defs, reached))
+}
+
+/// Whether walking `node` reaches an argument or a `LET` definition that can have another value
+/// or an effect at each use, as a step: TLC evaluates it there each time and keeps no value.
+fn has_argument_as_step(node: &Expr, defs: &Definitions) -> bool {
+    let varies = |expr: &Expr| super::once::may_vary(expr, defs);
+    let is_step = |name: &Arc<str>, place: usize| {
+        reaches_with_steps(|reached| takes_as_step(name, place, defs, reached))
+    };
+    let is_argument = |part: &Expr| match part {
+        Expr::Let(name, binding, _) if super::once::place_of(name, binding).is_some() => true,
+        Expr::Let(name, binding, body) => {
+            varies(binding) && reaches_with_steps(|reached| uses_as_step(name, body, defs, reached))
+        }
+        Expr::FnCall(name, args) => {
+            (args.iter().enumerate()).any(|(place, arg)| varies(arg) && is_step(name, place))
+        }
+        Expr::CustomOp(name, left, right) => [left, right]
+            .into_iter()
+            .enumerate()
+            .any(|(place, arg)| varies(arg) && is_step(name, place)),
+        _ => false,
+    };
+    reaches_with_steps(|reached| reaches_as_action(node, &is_argument, defs, reached))
+}
+
+/// Whether the parts of `node` in action position are steps that [`holds_in_steps`] goes into.
+fn is_made_of_steps(node: &Expr) -> bool {
+    matches!(
+        node,
+        Expr::And(..)
+            | Expr::Or(..)
+            | Expr::If(..)
+            | Expr::Implies(..)
+            | Expr::Case(_)
+            | Expr::Forall(..)
+            | Expr::Exists(..)
+    )
+}
+
+/// Whether `node`, which assigns nothing, holds with each argument that is a step in it walked
+/// at its use. The rest of the action is walked once for it, not for every way it holds.
+fn holds_in_steps(
+    node: &Expr,
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> Result<bool> {
+    let mut holds_with = |name: &Arc<str>, value, body, env: &mut Env| {
+        let holds = Cell::new(false);
+        walk_with_value(name, value, body, &Cont::Holds(&holds), env, ctx, run)?;
+        Ok(holds.get())
+    };
     match node {
-        Expr::Or(_, _) | Expr::Exists(_, _, _) | Expr::QualifiedCall(..) => true,
-        Expr::And(l, r) | Expr::Let(_, l, r) => {
-            branches_as_action(l, defs, seen) || branches_as_action(r, defs, seen)
+        Expr::Forall(name, set, body) => {
+            for value in eval_elements(set, env, ctx.defs)? {
+                if !holds_with(name, value, body, env)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
         }
-        Expr::If(_, then_branch, else_branch) => {
-            branches_as_action(then_branch, defs, seen)
-                || branches_as_action(else_branch, defs, seen)
+        Expr::Exists(name, set, body) => {
+            for value in eval_elements(set, env, ctx.defs)? {
+                if holds_with(name, value, body, env)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
         }
-        Expr::Case(branches) => branches
-            .iter()
-            .any(|(_, body)| branches_as_action(body, defs, seen)),
+        _ => {}
+    }
+    let mut holds = |part: &Expr, env: &mut Env| {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROWTH, || {
+            holds_in_steps(part, env, ctx, run)
+        })
+    };
+    match node {
+        Expr::And(l, r) => Ok(holds(l, env)? && holds(r, env)?),
+        Expr::Or(l, r) => Ok(holds(l, env)? || holds(r, env)?),
+        Expr::Implies(premise, conclusion) => {
+            Ok(!eval_bool(premise, env, ctx.defs)? || holds(conclusion, env)?)
+        }
+        Expr::If(condition, then_branch, else_branch) => {
+            match eval_bool(condition, env, ctx.defs)? {
+                true => holds(then_branch, env),
+                false => holds(else_branch, env),
+            }
+        }
+        Expr::Case(branches) => {
+            for (guard, body) in branches {
+                if eval_bool(guard, env, ctx.defs)? {
+                    return holds(body, env);
+                }
+            }
+            Err(EvalError::domain_error("CASE: no matching branch"))
+        }
+        _ => {
+            let holds = Cell::new(false);
+            walk(node, &Cont::Holds(&holds), env, ctx, run)?;
+            Ok(holds.get())
+        }
+    }
+}
+
+/// What [`reaches_as_action`] has looked at.
+#[derive(Default)]
+struct Reached {
+    definitions: Vec<Arc<str>>,
+    /// Operators with the place of the parameter that [`uses_as_step`] looked for.
+    parameters: Vec<(Arc<str>, usize)>,
+    /// Those of them that use it as a step.
+    steps: Vec<(Arc<str>, usize)>,
+}
+
+/// Whether `reaches` holds, asked again as long as it finds more operators that use a parameter
+/// as a step: one that is asked about while it is looked at counts as none that does.
+fn reaches_with_steps(reaches: impl Fn(&mut Reached) -> bool) -> bool {
+    let mut steps = Vec::new();
+    loop {
+        let known = steps.len();
+        let mut reached = Reached {
+            steps,
+            ..Reached::default()
+        };
+        if reaches(&mut reached) {
+            return true;
+        }
+        steps = reached.steps;
+        if steps.len() == known {
+            return false;
+        }
+    }
+}
+
+/// Whether walking `body` reaches a use of its parameter or `LET` definition `name` as a step.
+fn uses_as_step(name: &Arc<str>, body: &Expr, defs: &Definitions, reached: &mut Reached) -> bool {
+    let is_use = |part: &Expr| match part {
+        Expr::Var(used) | Expr::FnCall(used, _) | Expr::CustomOp(used, ..) => used == name,
+        _ => false,
+    };
+    let around = std::mem::take(&mut reached.definitions);
+    let is_used = reaches_as_action(body, &is_use, defs, reached);
+    reached.definitions = around;
+    is_used
+}
+
+/// Whether the operator `name` uses the argument in `place` as a step, as far as
+/// [`reaches_with_steps`] knows.
+fn takes_as_step(name: &Arc<str>, place: usize, defs: &Definitions, reached: &mut Reached) -> bool {
+    let Some((params, body)) = defs.get(name) else {
+        return true;
+    };
+    let Some(param) = params.get(place) else {
+        return true;
+    };
+    let parameter = (name.clone(), place);
+    if reached.steps.contains(&parameter) {
+        return true;
+    }
+    if reached.parameters.contains(&parameter) {
+        return false;
+    }
+    reached.parameters.push(parameter.clone());
+    let is_step = uses_as_step(param, body, defs, reached);
+    if is_step {
+        reached.steps.push(parameter);
+    }
+    is_step
+}
+
+/// Whether `is_found` holds for a part of `node` in action position: reached through
+/// conjunctions, disjunctions, quantifiers, the branches of `IF`/`CASE`, the conclusion of
+/// `=>`, `LET`, labels and operator calls, of an argument only where the operator has it so.
+fn reaches_as_action(
+    node: &Expr,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    reached: &mut Reached,
+) -> bool {
+    if is_found(node) {
+        return true;
+    }
+    let mut reaches = |part: &Expr| reaches_as_action(part, is_found, defs, reached);
+    match node {
+        Expr::And(l, r) | Expr::Or(l, r) | Expr::If(_, l, r) => reaches(l) || reaches(r),
+        Expr::Let(name, binding, body) => {
+            reaches(body)
+                || reaches_through(binding, is_found, defs, reached, |reached| {
+                    uses_as_step(name, body, defs, reached)
+                })
+        }
+        Expr::Case(branches) => branches.iter().any(|(_, body)| reaches(body)),
         Expr::Forall(_, _, body)
+        | Expr::Exists(_, _, body)
         | Expr::Implies(_, body)
         | Expr::LabeledAction(_, body)
         | Expr::ReplacedConstant(_, body)
-        | Expr::DiamondAction(body, _) => branches_as_action(body, defs, seen),
-        Expr::Var(name) => definition_branches(name, defs, seen),
+        | Expr::DiamondAction(body, _) => reaches(body),
+        Expr::Var(name) => definition_reaches(name, is_found, defs, reached),
         Expr::FnCall(name, args) => {
-            args.iter().any(|arg| branches_as_action(arg, defs, seen))
-                || definition_branches(name, defs, seen)
+            (args.iter().enumerate()).any(|(place, arg)| {
+                reaches_through(arg, is_found, defs, reached, |reached| {
+                    takes_as_step(name, place, defs, reached)
+                })
+            }) || definition_reaches(name, is_found, defs, reached)
         }
         Expr::CustomOp(name, left, right) => {
-            branches_as_action(left, defs, seen)
-                || branches_as_action(right, defs, seen)
-                || definition_branches(name, defs, seen)
+            reaches(left) || reaches(right) || definition_reaches(name, is_found, defs, reached)
         }
         _ => false,
     }
 }
 
-fn definition_branches(name: &Arc<str>, defs: &Definitions, seen: &mut Vec<Arc<str>>) -> bool {
+/// Whether `arg` reaches it and `is_step` tells that `arg` is a step where it is used. When it
+/// is none, the definitions that `arg` reaches it through are still to be looked at elsewhere.
+fn reaches_through(
+    arg: &Expr,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    reached: &mut Reached,
+    is_step: impl FnOnce(&mut Reached) -> bool,
+) -> bool {
+    let looked_at = reached.definitions.len();
+    if !reaches_as_action(arg, is_found, defs, reached) {
+        return false;
+    }
+    let is_step = is_step(reached);
+    if !is_step {
+        reached.definitions.truncate(looked_at);
+    }
+    is_step
+}
+
+fn definition_reaches(
+    name: &Arc<str>,
+    is_found: &dyn Fn(&Expr) -> bool,
+    defs: &Definitions,
+    reached: &mut Reached,
+) -> bool {
     match defs.get(name) {
-        Some((_, body)) if !seen.contains(name) => {
-            seen.push(name.clone());
-            branches_as_action(body, defs, seen)
+        Some((_, body)) if !reached.definitions.contains(name) => {
+            reached.definitions.push(name.clone());
+            reaches_as_action(body, is_found, defs, reached)
         }
         _ => false,
     }
@@ -1188,6 +1573,10 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
         Cont::AfterReplacement(name, tail) => {
             after_replacement(name, || advance(tail, env, ctx, run))
         }
+        Cont::Holds(holds) => {
+            holds.set(true);
+            Ok(())
+        }
         Cont::Nil => emit(env, ctx, run),
     }
 }
@@ -1199,6 +1588,9 @@ fn advance(cont: &Cont<'_>, env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>)
 /// unless `--allow-unassigned-stutter` opts into treating it as an implicit
 /// `UNCHANGED` — only possible in `Next`, where the current value exists.
 fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
+    if let Some(part) = (run.required_parts.iter()).find(|part| env.get(&part.key).is_none()) {
+        return Err(only_part_assigned(part, env, ctx, run));
+    }
     if !ctx.require_total {
         run.results.push(Transition {
             state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
@@ -1207,13 +1599,9 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let missing: Vec<usize> = (0..ctx.state_keys.len())
-        .filter(|&i| env.get(&ctx.state_keys[i]).is_none())
-        .collect();
-
-    if missing.is_empty() {
+    if let Some(values) = env.all_values_of(ctx.state_keys) {
         run.results.push(Transition {
-            state: env_to_next_state(env, ctx.vars, ctx.state_keys)?,
+            state: super::infinite_sets::state_of(ctx.vars, values)?,
             action: run.action.clone(),
         });
         if ctx.partial_successors {
@@ -1222,10 +1610,14 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return check_stop(&[], run);
     }
 
+    let missing: Vec<usize> = (0..ctx.state_keys.len())
+        .filter(|&i| env.get(&ctx.state_keys[i]).is_none())
+        .collect();
     if ctx.phase == Phase::Next && (ctx.partial_successors || allow_unassigned_stutter()) {
         for &i in &missing {
-            if let Some(current) = env.get(&ctx.vars[i]).cloned() {
-                env.insert(ctx.state_keys[i].clone(), current);
+            let without_value = ctx.partial_successors.then_some(Value::Bool(false));
+            if let Some(kept) = env.get(&ctx.vars[i]).cloned().or(without_value) {
+                env.insert(ctx.state_keys[i].clone(), kept);
             }
         }
         if ctx.state_keys.iter().all(|k| env.get(k).is_some()) {
@@ -1244,20 +1636,45 @@ fn emit(env: &mut Env, ctx: &WalkCtx<'_>, run: &mut Run<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let names = missing
-        .iter()
-        .map(|&i| ctx.vars[i].to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let action = run
-        .action
-        .as_ref()
-        .map(|a| format!(" in action {a}"))
-        .unwrap_or_default();
     Err(EvalError::domain_error(format!(
-        "variable(s) not assigned{action}: {names} \
-         (pass --allow-unassigned-stutter to treat as UNCHANGED)"
+        "{} (pass --allow-unassigned-stutter to treat as UNCHANGED)",
+        not_assigned(&missing, ctx, run)
     )))
+}
+
+/// Which variables, by their positions `missing`, the action in progress leaves unassigned.
+fn not_assigned(missing: &[usize], ctx: &WalkCtx<'_>, run: &Run<'_>) -> String {
+    let names: Vec<&str> = missing.iter().map(|&i| ctx.vars[i].as_ref()).collect();
+    let names = names.join(", ");
+    let action = (run.action.as_ref())
+        .map(|action| format!(" in action {action}"))
+        .unwrap_or_default();
+    format!("variable(s) not assigned{action}: {names}")
+}
+
+/// Why a step whose next value of a variable is only known in `part` is no step.
+fn only_part_assigned(
+    part: &RequiredPart,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+    run: &Run<'_>,
+) -> EvalError {
+    let missing: Vec<usize> = (0..ctx.state_keys.len())
+        .filter(|&i| match ctx.require_total && !ctx.partial_successors {
+            true => env.get(&ctx.state_keys[i]).is_none(),
+            false => ctx.state_keys[i] == part.key,
+        })
+        .collect();
+    let unassigned = not_assigned(&missing, ctx, run);
+    let name = part.key.trim_end_matches('\'');
+    let path: String = (part.path.iter())
+        .map(|key| format!("[{}]", crate::checker::format_value_capped(key)))
+        .collect();
+    EvalError::domain_error(format!(
+        "{unassigned} \
+         ({name}'{path} = ... gives only a part of {name}' its value; \
+         write {name}' = [{name} EXCEPT !{path} = ...] to keep the others)"
+    ))
 }
 
 /// Ask `Run::stop_at` about the successor just recorded, and leave it out if told to.
@@ -1323,6 +1740,50 @@ fn walk_bool(
     }
 }
 
+/// The variable that `x' = e` assigns, whose left side is `left`, and its primed name, if the
+/// step gives it no value before.
+fn first_assignment<'a>(
+    left: &'a Expr,
+    env: &Env,
+    ctx: &WalkCtx<'_>,
+) -> Option<(&'a Arc<str>, Arc<str>)> {
+    match left {
+        Expr::Prime(name) if ctx.phase == Phase::Next => {
+            let variable = crate::intern::last_position(ctx.vars, |variable| variable, name)?;
+            let key = &ctx.state_keys[variable];
+            (!env.contains_key(key)).then(|| (name, key.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Gives the variables of the first of `equations`, those of an `UNCHANGED`, their values, up
+/// to one that is no `x' = x` or whose variable has a value already: how many.
+fn assign_unchanged(
+    equations: &[Expr],
+    env: &mut Env,
+    ctx: &WalkCtx<'_>,
+    run: &mut Run<'_>,
+) -> usize {
+    let assigned = equations.iter().map_while(|equation| match equation {
+        Expr::Eq(left, right) => {
+            let (name, key) = first_assignment(left, env, ctx)?;
+            let value = match right.as_ref() {
+                Expr::Var(read) if read == name => env.get(name).cloned()?,
+                _ => return None,
+            };
+            if run.required_parts.iter().any(|part| part.key == key) {
+                return None;
+            }
+            env.bind_new(key.clone(), value);
+            run.unchanged.push(key);
+            Some(())
+        }
+        _ => None,
+    });
+    assigned.count()
+}
+
 fn walk_eq(
     node: &Expr,
     l: &Expr,
@@ -1369,11 +1830,18 @@ fn walk_in(
             let key = ctx.key_for(&name);
             if env.get(&key).is_none() {
                 let dom = eval_elements(set, env, ctx.defs)?;
-                run.fully_assigned.push(key.clone());
                 let mut result = Ok(());
                 for val in dom {
                     if ctx.satisfied(run) {
                         break;
+                    }
+                    match run.has_required_parts(&key, &val) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
                     }
                     env.insert(key.clone(), val);
                     result = advance(cont, env, ctx, run);
@@ -1381,11 +1849,10 @@ fn walk_in(
                         break;
                     }
                 }
-                run.fully_assigned.pop();
                 env.remove(&key);
                 return result;
             }
-        } else if !is_assigned(&ctx.key_for(&name), &evaluated(&keys, env, ctx.defs)?, run) {
+        } else if env.get(&ctx.key_for(&name)).is_none() {
             let dom = eval_elements(set, env, ctx.defs)?;
             let mut result = Ok(());
             for val in dom {
@@ -1407,18 +1874,9 @@ fn evaluated(keys: &[Expr], env: &mut Env, defs: &Definitions) -> Result<Vec<Val
     keys.iter().map(|key| eval(key, env, defs)).collect()
 }
 
-/// Whether the part of the variable `key` at the key path `path` has its value on this
-/// branch.
-fn is_assigned(key: &Arc<str>, path: &[Value], run: &Run<'_>) -> bool {
-    run.fully_assigned.contains(key)
-        || run
-            .assigned_paths
-            .iter()
-            .any(|(assigned, at)| assigned == key && at == path)
-}
-
-/// Bind `name'` (possibly at a nested key path) to the value of `rhs`, or, if it
-/// is already bound, treat the equality as a constraint.
+/// Bind `name'` to the value of `rhs`, or, if it is already bound, treat the equality as a
+/// constraint. The value of a part of it, at `keys`, is one in either case: on the value that
+/// it has or on the one that it gets.
 fn assign_or_constrain(
     name: &Arc<str>,
     keys: &[Expr],
@@ -1430,76 +1888,37 @@ fn assign_or_constrain(
 ) -> Result<()> {
     let key = ctx.key_for(name);
     let rhs_val = eval(rhs, env, ctx.defs)?;
+    let path = evaluated(keys, env, ctx.defs)?;
 
-    if keys.is_empty() {
-        match env.get(&key).cloned() {
-            None => {
-                env.insert(key.clone(), rhs_val);
-                run.fully_assigned.push(key.clone());
-                let r = advance(cont, env, ctx, run);
-                run.fully_assigned.pop();
-                env.remove(&key);
-                r
-            }
-            Some(existing) => {
-                let indexed: Vec<Vec<Value>> = run
-                    .assigned_paths
-                    .iter()
-                    .filter(|(k, _)| *k == key)
-                    .map(|(_, p)| p.clone())
-                    .collect();
-                if run.fully_assigned.contains(&key) || indexed.is_empty() {
-                    return if values_equal(&existing, &rhs_val)? {
-                        advance(cont, env, ctx, run)
-                    } else {
-                        Ok(())
-                    };
-                }
-                for path in &indexed {
-                    if !values_equal(&get_nested(&existing, path)?, &get_nested(&rhs_val, path)?)? {
-                        return Ok(());
-                    }
-                }
-                let prev = env.insert(key.clone(), rhs_val);
-                run.fully_assigned.push(key.clone());
-                let r = advance(cont, env, ctx, run);
-                run.fully_assigned.pop();
-                restore(env, &key, prev);
-                r
-            }
-        }
-    } else {
-        let key_vals = evaluated(keys, env, ctx.defs)?;
-        if is_assigned(&key, &key_vals, run) {
-            let current = match env.get(&key) {
-                Some(v) => get_nested(v, &key_vals)?,
-                None => return Ok(()),
-            };
-            return if values_equal(&current, &rhs_val)? {
-                advance(cont, env, ctx, run)
-            } else {
-                Ok(())
-            };
-        }
-
-        let base = match env.get(&key).cloned().or_else(|| env.get(name).cloned()) {
-            Some(v) => v,
-            None => {
-                return Err(EvalError::domain_error(format!(
-                    "cannot assign an element of `{name}` before `{name}` has a value; \
-                     assign the whole variable first"
-                )));
-            }
+    if let Some(existing) = env.get(&key) {
+        return match values_equal(&get_nested(existing, &path)?, &rhs_val)? {
+            true => advance(cont, env, ctx, run),
+            false => Ok(()),
         };
-        let updated = update_nested_value(&base, &key_vals, rhs_val)?;
-        let prev = env.get(&key).cloned();
-        env.insert(key.clone(), updated);
-        run.assigned_paths.push((key.clone(), key_vals));
-        let r = advance(cont, env, ctx, run);
-        run.assigned_paths.pop();
-        restore(env, &key, prev);
-        r
     }
+    if path.is_empty() {
+        if !run.has_required_parts(&key, &rhs_val)? {
+            return Ok(());
+        }
+        env.bind_new(key.clone(), rhs_val);
+        let walked = advance(cont, env, ctx, run);
+        env.remove(&key);
+        return walked;
+    }
+    if ctx.phase == Phase::Init {
+        return Err(EvalError::domain_error(format!(
+            "cannot assign an element of `{name}` before `{name}` has a value; \
+             assign the whole variable first"
+        )));
+    }
+    run.required_parts.push(RequiredPart {
+        key,
+        path,
+        value: rhs_val,
+    });
+    let walked = advance(cont, env, ctx, run);
+    run.required_parts.pop();
+    walked
 }
 
 /// The definitions an instance operator is evaluated in, its parameters and its body.
@@ -1585,7 +2004,7 @@ fn walk_qualified_call(
     };
     let kept = part
         .filter(|_| matches!(instance_expr, Expr::Var(_)) && !args.iter().any(is_kept_apart))
-        .and_then(|part| kept_body(part, (&params, &body), args, defs));
+        .and_then(|part| kept_body(part, (&params, &body), args, defs, || false));
     if let Some(bound) = kept {
         return in_call(None, args, part, env, run, |env, run| {
             walk_instance_operator(&bound, constant.as_ref(), cont, env, &sub_ctx, run)
@@ -1598,6 +2017,7 @@ fn walk_qualified_call(
             walk_qualified_call((instance_expr, op, &args), None, cont, env, ctx, run)
         });
     }
+    let (args, _places) = super::once::evaluated_once(&params, &body, args, env, defs);
     let args = args.as_ref();
     let subs: Vec<(Arc<str>, Expr)> = params.into_iter().zip(args.iter().cloned()).collect();
     let carries_names = args.iter().any(|arg| {
@@ -1656,7 +2076,8 @@ fn uses_local_operator(arg: &Expr, run: &Run<'_>) -> bool {
 /// the call replaced by its value when `name` calls itself: the call can be inside an
 /// earlier call of `name`, and the body defines the `LET` operator again, with other values
 /// of the names it reads. An argument whose parameter the body primes, or that has no value
-/// here, stays an expression.
+/// here, stays an expression. Of the other arguments, an operation on what has a value here
+/// is replaced by its value, so that `n - 1` does not grow with the depth of the recursion.
 fn arguments_of_recursion<'a>(
     name: &Arc<str>,
     params: &[Arc<str>],
@@ -1670,7 +2091,26 @@ fn arguments_of_recursion<'a>(
     let is_recursive =
         args.iter().any(uses_local) && super::ast_utils::calls_itself(name, body, defs);
     if !is_recursive {
-        return arguments_of_call(params, body, args, env, (defs, defs));
+        let args = arguments_of_call(params, body, args, env, (defs, defs));
+        if !args.iter().any(is_operation) {
+            return args;
+        }
+        let calls_itself =
+            args.iter().any(grows_when_kept) && super::ast_utils::calls_itself(name, body, defs);
+        let valued = args.iter().zip(params).map(|(arg, param)| {
+            let has_one_value = names_nothing(arg)
+                || calls_itself
+                    && is_operation(arg)
+                    && is_plain_operation(arg, &|name| {
+                        env.contains_key(name) || is_plain_definition(name, defs)
+                    })
+                    && !super::ast_utils::reaches_primed(body, std::slice::from_ref(param), defs);
+            match has_one_value {
+                true => valued(arg, env, defs),
+                false => arg.clone(),
+            }
+        });
+        return Cow::Owned(valued.collect());
     }
     let valued = args.iter().zip(params).map(|(arg, param)| {
         let is_expression = !uses_local(arg)
@@ -1683,6 +2123,113 @@ fn arguments_of_recursion<'a>(
         }
     });
     Cow::Owned(valued.collect())
+}
+
+/// The value of an `arg` that names nothing, any other as it is written.
+fn number_or_written(arg: &Expr, defs: &Definitions) -> Expr {
+    Some(arg)
+        .filter(|arg| names_nothing(arg))
+        .map_or_else(|| arg.clone(), |arg| valued(arg, &mut Env::new(), defs))
+}
+
+/// `arg` as its value, or as it is written when it has none. TLC does not list an interval, a
+/// function, a filter or a map before something needs all of it, so an interval keeps the
+/// values of its bounds, and the others stay expressions.
+fn valued(arg: &Expr, env: &mut Env, defs: &Definitions) -> Expr {
+    let pair = |build: fn(Box<Expr>, Box<Expr>) -> Expr, l: &Expr, r: &Expr, env: &mut Env| {
+        let left = valued(l, env, defs);
+        build(Box::new(left), Box::new(valued(r, env, defs)))
+    };
+    match arg {
+        _ if !is_listed_late(arg) => eval(arg, env, defs).map_or_else(|_| arg.clone(), Expr::Lit),
+        Expr::SetRange(l, r) => pair(Expr::SetRange, l, r, env),
+        Expr::Union(l, r) => pair(Expr::Union, l, r, env),
+        Expr::Intersect(l, r) => pair(Expr::Intersect, l, r, env),
+        Expr::SetMinus(l, r) => pair(Expr::SetMinus, l, r, env),
+        Expr::If(condition, then_branch, else_branch) => match eval(condition, env, defs) {
+            Ok(Value::Bool(true)) => valued(then_branch, env, defs),
+            Ok(Value::Bool(false)) => valued(else_branch, env, defs),
+            _ => arg.clone(),
+        },
+        _ => arg.clone(),
+    }
+}
+
+/// Whether the value of `arg` can be an interval, a function, a filter or a map as written, or
+/// have one as a part.
+fn is_listed_late(arg: &Expr) -> bool {
+    crate::lazy_value::one_level(|| match arg {
+        Expr::SetRange(..) | Expr::FnDef(..) | Expr::SetFilter(..) | Expr::SetMap(..) => true,
+        Expr::Union(l, r) | Expr::Intersect(l, r) | Expr::SetMinus(l, r) => {
+            is_listed_late(l) || is_listed_late(r)
+        }
+        Expr::Concat(l, r) | Expr::Append(l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::If(_, l, r) => is_listed_late(l) || is_listed_late(r),
+        Expr::SetEnum(parts) | Expr::TupleLit(parts) => parts.iter().any(is_listed_late),
+        _ => false,
+    })
+}
+
+/// Whether `arg` is an operation on numbers written out, so that it has one value wherever it
+/// is evaluated.
+fn names_nothing(arg: &Expr) -> bool {
+    is_operation(arg) && is_plain_operation(arg, &|_| false)
+}
+
+fn is_operation(arg: &Expr) -> bool {
+    !matches!(arg, Expr::Lit(_) | Expr::Var(_))
+}
+
+/// Whether `name` is a definition without parameters that primes nothing, makes no random
+/// choice and has no side effect, so that it has one value in a state.
+fn is_plain_definition(name: &Arc<str>, defs: &Definitions) -> bool {
+    defs.get(name).is_some_and(|(params, body)| {
+        params.is_empty()
+            && !contains_prime_ref(body, defs)
+            && !super::search_reads::uses_run_dependent_builtin(body, defs)
+    })
+}
+
+/// Whether `expr` only computes with literals and the names that `has_value` accepts, by
+/// operators on numbers, Booleans, sets, sequences and functions without a prime or a call.
+fn is_plain_operation(expr: &Expr, has_value: &dyn Fn(&Arc<str>) -> bool) -> bool {
+    crate::lazy_value::one_level(|| {
+        let is_part = |part: &Expr| is_plain_operation(part, has_value);
+        match expr {
+            Expr::Lit(_) => true,
+            Expr::Var(name) => has_value(name),
+            Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) => is_part(l) && is_part(r),
+            Expr::Div(l, r) | Expr::Mod(l, r) | Expr::Exp(l, r) => is_part(l) && is_part(r),
+            Expr::Eq(l, r) | Expr::Neq(l, r) => is_part(l) && is_part(r),
+            Expr::Lt(l, r) | Expr::Le(l, r) => is_part(l) && is_part(r),
+            Expr::Gt(l, r) | Expr::Ge(l, r) => is_part(l) && is_part(r),
+            Expr::And(l, r) | Expr::Or(l, r) => is_part(l) && is_part(r),
+            Expr::Implies(l, r) | Expr::Equiv(l, r) => is_part(l) && is_part(r),
+            Expr::In(l, r) | Expr::NotIn(l, r) | Expr::Subset(l, r) => is_part(l) && is_part(r),
+            Expr::Union(l, r) | Expr::Intersect(l, r) => is_part(l) && is_part(r),
+            Expr::SetMinus(l, r) | Expr::SetRange(l, r) => is_part(l) && is_part(r),
+            Expr::Concat(l, r) | Expr::Append(l, r) => is_part(l) && is_part(r),
+            Expr::FnApp(l, r) => is_part(l) && is_part(r),
+            Expr::Neg(operand) | Expr::Not(operand) => is_part(operand),
+            Expr::Tail(operand) | Expr::Head(operand) | Expr::Len(operand) => is_part(operand),
+            Expr::Cardinality(operand) => is_part(operand),
+            Expr::RecordAccess(operand, _) | Expr::TupleAccess(operand, _) => is_part(operand),
+            Expr::SetEnum(parts) | Expr::TupleLit(parts) => parts.iter().all(is_part),
+            Expr::FnDef(bound, domain, body)
+            | Expr::SetFilter(bound, domain, body)
+            | Expr::SetMap(bound, domain, body)
+            | Expr::Exists(bound, domain, body)
+            | Expr::Forall(bound, domain, body)
+            | Expr::Choose(bound, domain, body) => {
+                is_part(domain)
+                    && is_plain_operation(body, &|name| name == bound || has_value(name))
+            }
+            Expr::If(condition, then_branch, else_branch) => {
+                is_part(condition) && is_part(then_branch) && is_part(else_branch)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// `args` of a call, each that uses an instance a `LET` declares replaced by its value
@@ -1776,11 +2323,24 @@ fn lexically_bound(journal: &[(Arc<str>, Option<Value>)], name: &Arc<str>) -> bo
         .any(|(bound, _)| bound == name)
 }
 
-/// If `expr` is a bare state variable, or an indexed access rooted at one,
-/// return its base name and key path — the `Init`-phase assignment target.
-fn init_target(expr: &Expr, vars: &[Arc<str>]) -> Option<(Arc<str>, Vec<Expr>)> {
+/// If `expr` is a state variable, an indexed access rooted at one, or a definition
+/// without parameters that stands for one, return the variable and the key path,
+/// which is what an equality assigns in `Init`. An entry of such a definition is
+/// only compared.
+fn init_target(
+    expr: &Expr,
+    vars: &[Arc<str>],
+    defs: &Definitions,
+    journal: &[(Arc<str>, Option<Value>)],
+) -> Option<(Arc<str>, Vec<Expr>)> {
+    let resolver = DefinedVariable { vars, defs };
     key_path_target(expr, &|e| match e {
         Expr::Var(name) if vars.contains(name) => Some(name.clone()),
+        _ if !std::ptr::eq(e, expr) => None,
+        Expr::Var(name) if lexically_bound(journal, name) => None,
+        Expr::Var(_) | Expr::QualifiedCall(..) => {
+            resolver.follow(e, Tense::Now, &Scope::Root, &[], &mut Vec::new())
+        }
         _ => None,
     })
 }
@@ -1816,7 +2376,8 @@ fn key_path_target(
 /// variable name and the key path (outermost first). A primed definition
 /// without parameters (`Op'`, as an unnamed `INSTANCE` leaves it, or an instance
 /// operator `I!Op'`) is the prime of the state variable it stands for, as TLC's
-/// `getPrimedVar` follows it. A name a quantifier binds in the lexical scope
+/// `getPrimedVar` follows it, and so is a definition whose body is a primed
+/// variable, but an entry of the latter is only compared. A name a quantifier binds in the lexical scope
 /// ([`lexically_bound`]) is never a definition: `y' = 2` under `\E y \in S` is
 /// no assignment.
 fn prime_target(
@@ -1826,14 +2387,25 @@ fn prime_target(
     journal: &[(Arc<str>, Option<Value>)],
 ) -> Option<(Arc<str>, Vec<Expr>)> {
     key_path_target(expr, &|e| match e {
-        Expr::Prime(name) if !vars.contains(name) && lexically_bound(journal, name) => None,
+        Expr::Prime(name) | Expr::Var(name)
+            if !vars.contains(name) && lexically_bound(journal, name) =>
+        {
+            None
+        }
+        _ if !std::ptr::eq(e, expr) && !is_primed(e) => None,
         _ => primed_variable(e, vars, defs),
     })
 }
 
-/// The state variable `expr` assigns when it is primed: `x'` for a state
-/// variable `x`, or a primed definition without parameters (`Op'`, `I!Op'`,
-/// `I!K!Op'`) whose body stands for one ([`DefinedVariable::follow`]).
+/// Whether `expr` is a name or a call with a prime.
+pub(crate) fn is_primed(expr: &Expr) -> bool {
+    matches!(expr, Expr::Prime(_)) || crate::substitution::primed_call(expr).is_some()
+}
+
+/// The state variable whose next value `expr` is: `x'` for a state variable `x`,
+/// a primed definition without parameters (`Op'`, `I!Op'`, `I!K!Op'`) whose body
+/// stands for `x`, or such a definition whose body stands for `x'`
+/// ([`DefinedVariable::follow`]).
 pub(crate) fn primed_variable(
     expr: &Expr,
     vars: &[Arc<str>],
@@ -1842,11 +2414,8 @@ pub(crate) fn primed_variable(
     let resolver = DefinedVariable { vars, defs };
     match expr {
         Expr::Prime(name) if vars.contains(name) => Some(name.clone()),
-        Expr::Prime(name) => {
-            resolver.follow(&Expr::Var(name.clone()), &Scope::Root, &[], &mut Vec::new())
-        }
-        other => crate::substitution::primed_call(other)
-            .and_then(|call| resolver.follow(call, &Scope::Root, &[], &mut Vec::new())),
+        Expr::Var(name) if vars.contains(name) || !defs.contains_key(name) => None,
+        _ => resolver.follow(expr, Tense::Next, &Scope::Root, &[], &mut Vec::new()),
     }
 }
 
@@ -1858,6 +2427,13 @@ enum Scope {
     Instance(Arc<str>),
 }
 
+/// Which value of a state variable [`DefinedVariable::follow`] looks for.
+#[derive(Clone, Copy, PartialEq)]
+enum Tense {
+    Now,
+    Next,
+}
+
 /// Follows a definition without parameters to the state variable its body
 /// stands for, resolving every name in the scope it is read in.
 struct DefinedVariable<'a> {
@@ -1866,28 +2442,40 @@ struct DefinedVariable<'a> {
 }
 
 impl DefinedVariable<'_> {
-    /// The state variable `expr` stands for, read in `scope` under the `LET`
+    /// The state variable whose value `expr` is, that in the next state for
+    /// [`Tense::Next`], read in `scope` under the `LET`
     /// names `lets` (innermost last, with the value each binds, none for an
     /// operator with parameters or a function): a state variable, a `LET` name
     /// whose value does, a definition without parameters of `scope` or an
     /// instance operator without parameters (`I!Op`, `I!J!Op`, its body read in
-    /// the instance) whose body does, or a `LET` whose body does. A
+    /// the instance, which reads `lets` when a `LET` declares it) whose body
+    /// does, or a `LET` whose body does. A
     /// parameterized instance `P(a)!Op` stands for no variable, as in TLC.
     fn follow(
         &self,
         expr: &Expr,
+        tense: Tense,
         scope: &Scope,
-        lets: &[(Arc<str>, Option<Expr>)],
+        lets: &[(Arc<str>, Option<&Expr>)],
         followed: &mut Vec<(Scope, Arc<str>)>,
     ) -> Option<Arc<str>> {
+        if tense == Tense::Next {
+            if let Expr::Prime(name) = expr {
+                let name = Expr::Var(name.clone());
+                return self.follow(&name, Tense::Now, scope, lets, followed);
+            }
+            if let Some(call) = crate::substitution::primed_call(expr) {
+                return self.follow(call, Tense::Now, scope, lets, followed);
+            }
+        }
         let (definition_scope, name) = match expr {
             Expr::Var(name) => {
                 if let Some(index) = lets.iter().rposition(|(bound, _)| bound == name) {
-                    let value = lets[index].1.as_ref()?;
-                    return self.follow(value, scope, &lets[..index], followed);
+                    let value = lets[index].1?;
+                    return self.follow(value, tense, scope, &lets[..index], followed);
                 }
                 if self.vars.contains(name) {
-                    return Some(name.clone());
+                    return (tense == Tense::Now).then(|| name.clone());
                 }
                 (scope.clone(), name.clone())
             }
@@ -1900,14 +2488,14 @@ impl DefinedVariable<'_> {
                     Some((params, value))
                         if params.is_empty() && !matches!(value, Expr::FnDef(..)) =>
                     {
-                        Some(value.clone())
+                        Some(value)
                     }
                     Some(_) => None,
-                    None => Some(binding.as_ref().clone()),
+                    None => Some(binding.as_ref()),
                 };
                 let mut inner = lets.to_vec();
                 inner.push((bound.clone(), value));
-                return self.follow(body, scope, &inner, followed);
+                return self.follow(body, tense, scope, &inner, followed);
             }
             _ => return None,
         };
@@ -1918,8 +2506,12 @@ impl DefinedVariable<'_> {
             return None;
         }
         let (body_scope, body) = self.definition(&definition_scope, &name)?;
+        let around = match &definition_scope {
+            Scope::Instance(alias) if crate::ast::is_let_instance_alias(alias) => lets,
+            _ => &[],
+        };
         followed.push((definition_scope, name));
-        self.follow(&body, &body_scope, &[], followed)
+        self.follow(&body, tense, &body_scope, around, followed)
     }
 
     /// The body of the definition `name` without parameters in `scope`, with the

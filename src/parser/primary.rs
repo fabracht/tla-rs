@@ -1,7 +1,9 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::ast::{Expr, InstanceDecl, TuplePattern, Unmatched, Value};
-use crate::lexer::Token;
+use crate::lexer::{Token, builtin_operator};
 use crate::span::{Span, Spanned};
 
 use super::error::{ParseError, Result};
@@ -269,10 +271,10 @@ impl Parser {
                 let named: Arc<str> = name[3..].into();
                 self.advance();
                 let subscript = match named.as_ref() {
-                    "" => self.parse_subscript()?,
+                    "" => self.parse_subscript(true)?,
                     "TRUE" => Expr::Lit(Value::Bool(true)),
                     "FALSE" => Expr::Lit(Value::Bool(false)),
-                    _ => self.qualified_subscript(named)?,
+                    _ => self.qualified_subscript(named, true)?,
                 };
                 self.expect(Token::LParen)?;
                 let action = self.parse_expr()?;
@@ -478,7 +480,9 @@ impl Parser {
 
     /// `name(args)`: the operator's body with the arguments inlined when it is a
     /// non-recursive operator defined earlier and not shadowed by a `LET`, a call
-    /// resolved at evaluation otherwise.
+    /// resolved at evaluation otherwise, also when an argument that it uses can have
+    /// another value at its next use: the call evaluates it once, and a `LET` in an action at
+    /// each use.
     pub(super) fn apply_operator(&self, name: Arc<str>, args: Vec<Expr>) -> Result<Expr> {
         let inlined = (!self.recursive_names.contains(&name) && !self.let_scope.contains(&name))
             .then(|| self.fn_definitions.get(&name))
@@ -491,9 +495,42 @@ impl Parser {
                 args.len()
             )
             .into()),
-            Some((params, body)) => Ok(self.inline_call(params, body, args)),
+            Some((params, body)) => {
+                let is_operator = |arg: &Expr| self.operator_argument(arg, body).is_some();
+                let varies = |(param, arg): (&Arc<str>, &Expr)| {
+                    crate::eval::uses_name(body, param) && self.varies_within_step(arg)
+                };
+                let is_called =
+                    params.iter().zip(&args).any(varies) && !args.iter().any(is_operator);
+                Ok(match is_called {
+                    true => Expr::FnCall(name, args),
+                    false => self.inline_call(params, body, args),
+                })
+            }
             None => Ok(Expr::FnCall(name, args)),
         }
+    }
+
+    /// Whether `expr`, or a definition it uses, makes a random choice, runs a side effect or
+    /// reads what one changes.
+    fn varies_within_step(&self, expr: &Expr) -> bool {
+        let seen = RefCell::new(BTreeSet::new());
+        self.varies_through_definitions(expr, &seen)
+    }
+
+    fn varies_through_definitions(&self, expr: &Expr, seen: &RefCell<BTreeSet<Arc<str>>>) -> bool {
+        crate::eval::visit_subexpressions(expr, &|part| {
+            let name = match part {
+                Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..) => name,
+                _ => return crate::eval::varies_itself_within_step(part),
+            };
+            let with_parameters = self.fn_definitions.get(name).map(|(_, body)| body);
+            let body = with_parameters.or_else(|| self.definitions.get(name));
+            body.is_some_and(|body| {
+                let is_new = seen.borrow_mut().insert(name.clone());
+                is_new && self.varies_through_definitions(body, seen)
+            })
+        })
     }
 
     /// `body` with `params` bound to `args`, as a call of the operator they belong
@@ -899,7 +936,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(self.box_action_step(first, subscript));
             }
             return Ok(first);
@@ -994,32 +1031,59 @@ impl Parser {
         Expr::Or(Box::new(action), Box::new(unchanged))
     }
 
-    pub(super) fn parse_subscript(&mut self) -> Result<Expr> {
+    pub(super) fn parse_subscript(&mut self, is_fairness: bool) -> Result<Expr> {
         match self.peek() {
             Token::Ident(_) => {
                 let name = self.expect_ident()?;
-                self.qualified_subscript(name)
+                self.qualified_subscript(name, is_fairness)
+            }
+            token if builtin_operator(token).is_some_and(|(_, arity)| arity == 0) => {
+                match self.peek_n(1) {
+                    Token::Prime | Token::LBracket | Token::Dot => Err(ParseError::new(
+                        "a subscript that is more than a name needs parentheses",
+                    )),
+                    _ => self.parse_unary(),
+                }
             }
             _ => self.parse_primary(),
         }
     }
 
-    fn qualified_subscript(&mut self, name: Arc<str>) -> Result<Expr> {
-        if *self.peek() != Token::Bang {
-            return Ok(Expr::Var(name));
-        }
-        let mut instance = self.let_instance_alias(&name).unwrap_or(name);
-        loop {
-            self.expect(Token::Bang)?;
-            let op = self.expect_ident()?;
-            if *self.peek() != Token::Bang {
-                return Ok(Expr::QualifiedCall(
-                    Box::new(Expr::Var(instance)),
-                    op,
-                    Vec::new(),
-                ));
+    /// The subscript that starts with `name`: a name, or an operator of an instance, which can
+    /// take arguments, `I(1)!G`. In a fairness formula, `WF_Op(1)(A)`, the parentheses before
+    /// those of the action hold the arguments of the subscript.
+    fn qualified_subscript(&mut self, name: Arc<str>, is_fairness: bool) -> Result<Expr> {
+        let args = self.parse_subscript_arguments(is_fairness)?;
+        let mut subscript = match (*self.peek() == Token::Bang, args) {
+            (false, None) => return Ok(Expr::Var(name)),
+            (false, Some(args)) => return self.apply_operator(name, args),
+            (true, args) => {
+                let instance = self.let_instance_alias(&name).unwrap_or(name);
+                match args {
+                    None => Expr::Var(instance),
+                    Some(args) => Expr::FnCall(instance, args),
+                }
             }
-            instance = format!("{instance}!{op}").into();
+        };
+        while *self.peek() == Token::Bang {
+            self.advance();
+            let operator = self.expect_ident()?;
+            let args = self.parse_subscript_arguments(is_fairness)?;
+            subscript = self.qualified_call(subscript, operator, args.unwrap_or_default());
+        }
+        Ok(subscript)
+    }
+
+    /// The arguments of the name before in a subscript, if the parentheses here hold some.
+    fn parse_subscript_arguments(&mut self, is_fairness: bool) -> Result<Option<Vec<Expr>>> {
+        if *self.peek() != Token::LParen {
+            return Ok(None);
+        }
+        let end = super::standard_names::after_group(&self.tokens, self.pos);
+        match self.tokens.get(end).map(|token| &token.value) {
+            Some(Token::Bang) => self.parse_call_arguments().map(Some),
+            Some(Token::LParen) if is_fairness => self.parse_call_arguments().map(Some),
+            _ => Ok(None),
         }
     }
 
@@ -1028,7 +1092,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(Expr::DiamondAction(
                     Box::new(Expr::TupleLit(vec![])),
                     Box::new(subscript),
@@ -1042,7 +1106,7 @@ impl Parser {
             self.advance();
             if *self.peek() == Token::Underscore {
                 self.advance();
-                let subscript = self.parse_subscript()?;
+                let subscript = self.parse_subscript(false)?;
                 return Ok(Expr::DiamondAction(Box::new(first), Box::new(subscript)));
             }
             return Ok(Expr::TupleLit(vec![first]));
@@ -1056,7 +1120,7 @@ impl Parser {
         self.expect(Token::RAngle)?;
         if *self.peek() == Token::Underscore {
             self.advance();
-            let subscript = self.parse_subscript()?;
+            let subscript = self.parse_subscript(false)?;
             return Ok(Expr::DiamondAction(
                 Box::new(Expr::TupleLit(elems)),
                 Box::new(subscript),
@@ -1336,9 +1400,14 @@ impl Parser {
         for (var, binding) in bindings.into_iter().rev() {
             let value = !matches!(binding, Expr::FnDef(..))
                 && crate::eval::parameterized_let_op(&binding).is_none();
-            body = if value
-                && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs)
-            {
+            let is_primed =
+                value && crate::eval::primes_parameter(&body, std::slice::from_ref(&var), &no_defs);
+            body = if is_primed && crate::substitution::uses_let_instance(&body) {
+                let subs = [(var, binding)];
+                let replaced = crate::substitution::substitute_expr(&body, &subs);
+                let [(var, binding)] = subs;
+                Expr::Let(var, Box::new(binding), Box::new(replaced))
+            } else if is_primed {
                 crate::substitution::substitute_expr(&body, &[(var, binding)])
             } else {
                 Expr::Let(var, Box::new(binding), Box::new(body))
@@ -1362,6 +1431,7 @@ impl Parser {
     /// is defined there with the arguments it is declared with.
     fn parse_let_parts(&mut self) -> Result<(LetBindings, Expr)> {
         let start = self.pos;
+        let instances_before = self.instances.len();
         let mut bindings = Vec::new();
         let mut defined: Vec<Arc<str>> = Vec::new();
         let mut declared: Vec<(Arc<str>, usize, Span)> = Vec::new();
@@ -1537,9 +1607,35 @@ impl Parser {
             self.bind_around(before..self.instances.len(), &[name]);
         }
         let recursive: Vec<Arc<str>> = declared.into_iter().map(|(name, ..)| name).collect();
-        Ok(crate::substitution::naming_forward_uses(
-            bindings, body, &recursive, start,
-        ))
+        let uses = |expr: &Expr, name: &Arc<str>| self.uses_in_let(expr, name);
+        let (bindings, body, renames) =
+            crate::substitution::naming_forward_uses(bindings, body, &recursive, start, &uses);
+        let renamed: Vec<Arc<str>> = bindings.iter().map(|(name, _)| name.clone()).collect();
+        for instance in &mut self.instances[instances_before..] {
+            for (_, with) in &mut instance.substitutions {
+                *with = crate::substitution::substitute_expr(with, &renames);
+            }
+        }
+        if !renames.is_empty() {
+            self.bind_around(instances_before..self.instances.len(), &renamed);
+        }
+        Ok((bindings, body))
+    }
+
+    /// Whether `expr` uses the `LET` operator `name`, also in what it primes or through the
+    /// `WITH` of an instance.
+    fn uses_in_let(&self, expr: &Expr, name: &Arc<str>) -> bool {
+        crate::substitution::uses_operator(expr, name)
+            || self.let_instances.iter().any(|(_, alias)| {
+                crate::substitution::uses_operator(expr, alias)
+                    && self.instances.iter().any(|instance| {
+                        instance.alias.as_ref() == Some(alias)
+                            && instance
+                                .substitutions
+                                .iter()
+                                .any(|(_, with)| self.uses_in_let(with, name))
+                    })
+            })
     }
 
     /// The argument count of the `LET` definition whose name was just read: the

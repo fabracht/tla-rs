@@ -79,7 +79,11 @@ fn assert_unknown(
     let root = stepping_to(declarations, value);
     for engine in ["walker", "inference"] {
         let (code, output) = run(name, engine, &root, others, BEHAVIOR, &[]);
-        assert_eq!(code, Some(75), "{name} {engine}\n{output}");
+        let is_refused = ["Unknown operator", "operator "]
+            .iter()
+            .any(|start| message.starts_with(start));
+        let expected = if is_refused { 150 } else { 75 };
+        assert_eq!(code, Some(expected), "{name} {engine}\n{output}");
         assert!(output.contains(message), "{name} {engine}\n{output}");
         assert!(!output.contains('$'), "{name} {engine}\n{output}");
     }
@@ -99,15 +103,15 @@ fn a_local_definition_is_unknown_to_the_module_extending_it() {
     let extends = "EXTENDS Naturals, Hiding";
     assert_value("HiddenShown", extends, "Shown", &inner, "", "8");
     for (name, value, message) in [
-        ("HiddenValue", "Value", "undefined variable `Value`"),
-        ("HiddenOp", "Op(1)", "`Op`"),
-        ("HiddenFunction", "f[1]", "undefined variable `f`"),
-        ("HiddenInfix", "1 ## 2", "undefined custom operator: ##"),
-        ("HiddenInstance", "I!D", "instance I not found"),
+        ("HiddenValue", "Value", "Unknown operator `Value`"),
+        ("HiddenOp", "Op(1)", "Unknown operator `Op`"),
+        ("HiddenFunction", "f[1]", "Unknown operator `f`"),
+        ("HiddenInfix", "1 ## 2", "Unknown operator `##`"),
+        ("HiddenInstance", "I!D", "Unknown operator `I`"),
     ] {
         assert_unknown(name, extends, value, &inner, message);
     }
-    let message = "undefined variable `Unsupported`";
+    let message = "Unknown operator `Unsupported`";
     assert_unknown(
         "HiddenStandard",
         "EXTENDS TLCExt",
@@ -593,7 +597,13 @@ fn a_local_recursive_definition_is_private() {
          LOCAL Fact(n) == IF n = 0 THEN 1 ELSE n * Fact(n - 1)\nSix == Fact(3)",
     )];
     let extends = "EXTENDS RecursiveModule";
-    assert_unknown("RecursiveHidden", extends, "Fact(4)", &others, "`Fact`");
+    assert_unknown(
+        "RecursiveHidden",
+        extends,
+        "Fact(4)",
+        &others,
+        "Unknown operator `Fact`",
+    );
     let own = "EXTENDS RecursiveModule\nFact(n) == 7";
     let value = "<<Six, Fact(4)>>";
     assert_value("RecursiveOwn", own, value, &others, "", "<<6, 7>>");
@@ -668,6 +678,6 @@ fn a_local_definition_is_shown_as_written() {
     let root = "EXTENDS WrittenModule\nNext == Climp";
     let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n";
     let (_, output) = run("Suggested", "walker", root, &others, cfg, &[]);
-    assert!(output.contains("undefined variable `Climp`"), "{output}");
+    assert!(output.contains("Unknown operator `Climp`"), "{output}");
     assert!(!output.contains("Climb"), "{output}");
 }

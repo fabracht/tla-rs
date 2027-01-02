@@ -98,6 +98,7 @@ pub enum Token {
     Local,
     With,
     By,
+    Take,
     New,
     Prove,
     ProofDef,
@@ -147,6 +148,8 @@ pub enum Token {
     BagOfAll,
     BagCardinality,
     CopiesIn,
+    Nat,
+    Integers,
     BagAdd,
     BagSub,
     SqSubseteq,
@@ -158,7 +161,7 @@ pub enum Token {
 
 /// The built-in operators of the standard modules that the lexer reads as
 /// keywords, with the number of arguments each takes.
-const BUILTIN_OPERATORS: [(Token, &str, usize); 32] = [
+const BUILTIN_OPERATORS: [(Token, &str, usize); 34] = [
     (Token::Cardinality, "Cardinality", 1),
     (Token::IsFiniteSet, "IsFiniteSet", 1),
     (Token::Len, "Len", 1),
@@ -191,6 +194,8 @@ const BUILTIN_OPERATORS: [(Token, &str, usize); 32] = [
     (Token::BagOfAll, "BagOfAll", 2),
     (Token::BagCardinality, "BagCardinality", 1),
     (Token::CopiesIn, "CopiesIn", 2),
+    (Token::Nat, "Nat", 0),
+    (Token::Integers, "Int", 0),
 ];
 
 /// The name and argument count of the built-in operator `token` reads as.
@@ -198,6 +203,13 @@ pub(crate) fn builtin_operator(token: &Token) -> Option<(&'static str, usize)> {
     BUILTIN_OPERATORS
         .iter()
         .find(|(builtin, _, _)| builtin == token)
+        .map(|(_, name, arity)| (*name, *arity))
+}
+
+/// The names and argument counts of the keyword built-in operators.
+pub(crate) fn builtin_operators() -> impl Iterator<Item = (&'static str, usize)> {
+    BUILTIN_OPERATORS
+        .iter()
         .map(|(_, name, arity)| (*name, *arity))
 }
 
@@ -324,6 +336,7 @@ impl std::fmt::Display for Token {
             Token::Local => write!(f, "`LOCAL`"),
             Token::With => write!(f, "`WITH`"),
             Token::By => write!(f, "`BY`"),
+            Token::Take => write!(f, "`TAKE`"),
             Token::New => write!(f, "`NEW`"),
             Token::Prove => write!(f, "`PROVE`"),
             Token::ProofDef => write!(f, "`PROOF`"),
@@ -368,6 +381,8 @@ impl std::fmt::Display for Token {
             Token::SetToBag => write!(f, "`SetToBag`"),
             Token::BagIn => write!(f, "`BagIn`"),
             Token::EmptyBag => write!(f, "`EmptyBag`"),
+            Token::Nat => write!(f, "`Nat`"),
+            Token::Integers => write!(f, "`Int`"),
             Token::BagUnion => write!(f, "`BagUnion`"),
             Token::SubBag => write!(f, "`SubBag`"),
             Token::BagOfAll => write!(f, "`BagOfAll`"),
@@ -1312,6 +1327,13 @@ impl<'a> Lexer<'a> {
                 self.advance();
             }
             let ident = &self.input[start..self.pos];
+            let subscript = ident
+                .strip_prefix("WF_")
+                .or_else(|| ident.strip_prefix("SF_"));
+            if subscript.is_some_and(|name| builtin_operator_arity(name) == Some(0)) {
+                self.pos = start + "WF_".len();
+                return Ok(Token::Ident(crate::intern::intern(&ident[.."WF_".len()])));
+            }
             let tok = match ident {
                 "TRUE" => Token::True,
                 "FALSE" => Token::False,
@@ -1372,6 +1394,8 @@ impl<'a> Lexer<'a> {
                 "SetToBag" => Token::SetToBag,
                 "BagIn" => Token::BagIn,
                 "EmptyBag" => Token::EmptyBag,
+                "Nat" => Token::Nat,
+                "Int" => Token::Integers,
                 "BagUnion" => Token::BagUnion,
                 "SubBag" => Token::SubBag,
                 "BagOfAll" => Token::BagOfAll,
@@ -1392,7 +1416,7 @@ impl<'a> Lexer<'a> {
                 "SUFFICES" => Token::By,
                 "COROLLARY" | "PROPOSITION" => Token::Lemma,
                 "HAVE" => Token::By,
-                "TAKE" => Token::By,
+                "TAKE" => Token::Take,
                 "USE" => Token::By,
                 "HIDE" => Token::By,
                 "DEFS" => Token::ProofDef,
@@ -1425,11 +1449,12 @@ impl<'a> Lexer<'a> {
 
 /// Makes a built-in operator's keyword an identifier where it names a record field: after a
 /// dot, and in `[` `]` where a `|->` or `:` follows the name of a field. The names that a
-/// `LAMBDA` binds in there are none.
+/// `LAMBDA` binds in there are none. The `<<` and `>>` of a selector, `D!<<`, enclose nothing.
 fn name_record_fields(tokens: &mut [Spanned<Token>]) {
     let mut enclosing: Vec<Token> = Vec::new();
     for at in 0..tokens.len() {
         let before = at.checked_sub(1).map(|before| &tokens[before].value);
+        let is_selector = before == Some(&Token::Bang);
         let after = tokens.get(at + 1).map(|token| &token.value);
         let is_field = match before {
             Some(Token::Dot) => true,
@@ -1443,6 +1468,7 @@ fn name_record_fields(tokens: &mut [Spanned<Token>]) {
             tokens[at].value = Token::Ident(crate::intern::intern(name));
         }
         match &tokens[at].value {
+            Token::LAngle | Token::RAngle if is_selector => {}
             opening @ (Token::LParen
             | Token::LBrace
             | Token::LBracket

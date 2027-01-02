@@ -23,8 +23,8 @@ use crate::eval::{
     visit_subexpressions,
 };
 use crate::substitution::{
-    SharedDefinitions, declared_instance, is_exchangeable, is_owned, name_without_level,
-    names_given_to_instance, owned_name, owning, separated,
+    SharedDefinitions, declared_instance, defined_in_next_state, is_exchangeable, is_owned,
+    name_without_level, names_given_to_instance, owned_name, owning, separated,
 };
 
 /// Stands for a text, in 128 bits.
@@ -331,6 +331,9 @@ impl<'a> Parts<'a> {
             | Expr::ReplacedConstant(name, part)
             | Expr::RecordAccess(part, name) => Self::new(one(name), [Some(part), None, None], &[]),
             Expr::Lambda(params, body) => Self::new(params, [Some(body), None, None], &[]),
+            Expr::RandomConstant(name, instance, body) => {
+                Self::new(one(name), [Some(instance), Some(body), None], &[])
+            }
             Expr::FnCall(name, args) => Self::new(one(name), [None; 3], args),
             Expr::QualifiedCall(instance, name, args) => {
                 Self::new(one(name), [Some(instance), None, None], args)
@@ -673,6 +676,7 @@ pub(crate) fn own_instance_scopes(
         read: RefCell::default(),
     });
     let (params, body) = owning(params, body, &[], &scopes);
+    let body = defined_in_next_state(&body);
     let mut instances = declared.to_vec();
     for instance in instances.iter_mut().rev() {
         let renames = instance

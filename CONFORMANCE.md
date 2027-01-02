@@ -245,8 +245,9 @@ These kept differences have no corpus case:
 - `f'[1] = 0 /\ f' = f` has the next states of `f' = f /\ f'[1] = 0`, because a conjunction
   does not depend on the order of its conjuncts. TLC evaluates them from left to right and
   reports a primed variable that is read before it is assigned, a documented limit (pages
-  238-239). The default engine does this for an equality of a part of the variable, or
-  its membership in a set that can be enumerated; any other early read, such as `x' > 0 /\ x' = 1`, is still an error, a limit
+  238-239). Both engines do this for an equality of a part of the variable, or
+  its membership in a set that can be enumerated. Where no conjunct gives `f'` its value,
+  `f'[1] = 0` is an error as in TLC (#356); any other early read, such as `x' > 0 /\ x' = 1`, is still an error, a limit
   that tla-rs shares. Fixture:
   `test_cases/should_pass/prime_read_before_assigned.tla` (#549).
 - `(x >= 0 \/ 1 \div 0 = 1) /\ x' = x + 1` in the next-state action does not evaluate the

@@ -1,10 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{Definitions, ParameterizedInstances, ResolvedInstances};
 use crate::ast::{Env, Expr, State, TlcExtOperator, Value};
 use crate::eval::EvalError;
+use crate::lazy_value::{LevelRead, TracePosition};
+use crate::refinement::AbstractState;
 
 /// What [`eval_with_context`](super::eval_with_context) needs to evaluate `ENABLED`:
 /// the state variables, whose current values it reads from the environment.
@@ -44,13 +47,35 @@ impl ProfilingStats {
     }
 }
 
+/// How long a search has run. The clock is read when a spec asks for it, not in every state.
+#[derive(Debug, Clone, Copy)]
+pub enum RunTime {
+    Seconds(i64),
+    Since(Instant),
+}
+
+impl RunTime {
+    pub(super) fn seconds(self) -> i64 {
+        match self {
+            RunTime::Seconds(seconds) => seconds,
+            RunTime::Since(start) => start.elapsed().as_secs() as i64,
+        }
+    }
+}
+
+impl Default for RunTime {
+    fn default() -> Self {
+        RunTime::Seconds(0)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CheckerStats {
     pub distinct: i64,
     pub level: i64,
     pub diameter: i64,
     pub queue: i64,
-    pub duration: i64,
+    pub duration: RunTime,
     pub generated: i64,
 }
 
@@ -61,7 +86,7 @@ impl CheckerStats {
             level: 0,
             diameter: 1,
             queue: 0,
-            duration: 0,
+            duration: RunTime::Seconds(0),
             generated: 0,
         }
     }
@@ -73,16 +98,17 @@ thread_local! {
     pub(super) static TLC_STATE: RefCell<BTreeMap<Value, Value>> = const { RefCell::new(BTreeMap::new()) };
     static INITIAL_STATES: Cell<i64> = const { Cell::new(0) };
     pub(super) static CHECKER_STATS: RefCell<CheckerStats> = const { RefCell::new(CheckerStats::new()) };
+    /// How many levels [`at_next_level`] is ahead of the state that the step starts in.
+    static LEVELS_AHEAD: Cell<i64> = const { Cell::new(0) };
     pub(super) static RESOLVED_INSTANCES: RefCell<ResolvedInstances> = const { RefCell::new(BTreeMap::new()) };
     pub(super) static PARAMETERIZED_INSTANCES: RefCell<ParameterizedInstances> = const { RefCell::new(BTreeMap::new()) };
     /// [`written_instance_names`] of `PARAMETERIZED_INSTANCES`, until these change.
     static WRITTEN_INSTANCE_NAMES: RefCell<Option<BTreeMap<Arc<str>, Vec<Expr>>>> =
         const { RefCell::new(None) };
-    /// The declared variables of each non-parameterized `INSTANCE` alias's
-    /// abstract module — needed by refinement checking to detect a stutter over
-    /// *all* abstract variables, including those left to the implicit same-name
-    /// substitution rather than named in a `WITH` clause.
-    pub(super) static RESOLVED_INSTANCE_VARS: RefCell<BTreeMap<Arc<str>, Vec<Arc<str>>>> = const { RefCell::new(BTreeMap::new()) };
+    /// The [`AbstractState`] of each non-parameterized `INSTANCE` alias's module — needed by
+    /// refinement checking to detect a stutter over *all* of it, including the names left to
+    /// the implicit same-name substitution rather than named in a `WITH` clause.
+    pub(super) static RESOLVED_ABSTRACT_STATES: RefCell<BTreeMap<Arc<str>, AbstractState>> = const { RefCell::new(BTreeMap::new()) };
     #[cfg(feature = "profiling")]
     pub(super) static PROFILING_STATS: RefCell<ProfilingStats> = const { RefCell::new(ProfilingStats::new()) };
 }
@@ -230,6 +256,15 @@ pub(crate) fn note_register_set() {
     REGISTERS_SET.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
+/// The registers that `TLCSet` has set.
+pub(crate) fn registers() -> BTreeMap<Value, Value> {
+    TLC_STATE.with(|state| state.borrow().clone())
+}
+
+pub(crate) fn set_registers(registers: BTreeMap<Value, Value>) {
+    TLC_STATE.set(registers);
+}
+
 /// The registers of `TLCSet` and the state of `RandomElement`.
 pub(crate) struct EffectState {
     registers: BTreeMap<Value, Value>,
@@ -239,13 +274,13 @@ pub(crate) struct EffectState {
 impl EffectState {
     pub(crate) fn now() -> Self {
         Self {
-            registers: TLC_STATE.with(|state| state.borrow().clone()),
+            registers: registers(),
             rng: RNG.with(|rng| rng.borrow().clone()),
         }
     }
 
     pub(crate) fn restore(&self) {
-        TLC_STATE.with(|state| state.borrow_mut().clone_from(&self.registers));
+        set_registers(self.registers.clone());
         RNG.with(|rng| rng.borrow_mut().clone_from(&self.rng));
     }
 }
@@ -515,7 +550,7 @@ pub(super) fn tlc_stats_record(stats: &CheckerStats) -> Value {
     let fields = [
         ("diameter", stats.diameter),
         ("distinct", stats.distinct),
-        ("duration", stats.duration),
+        ("duration", stats.duration.seconds()),
         ("generated", stats.generated),
         ("initial", INITIAL_STATES.with(|c| c.get())),
         ("queue", stats.queue),
@@ -583,12 +618,14 @@ pub fn enum_caps() -> EnumCaps {
 
 pub fn set_random_seed(seed: u64) {
     RNG.with(|rng| *rng.borrow_mut() = fastrand::Rng::with_seed(seed));
+    super::random_constants::set_seed(seed);
 }
 
 pub fn reset_tlc_state() {
     TLC_STATE.with(|state| state.borrow_mut().clear());
     update_checker_stats(CheckerStats::new());
     set_initial_states(0);
+    super::random_constants::forget();
     crate::lazy_value::take_undecided();
 }
 
@@ -606,6 +643,52 @@ pub(crate) fn at_level<T>(level: i64, evaluate: impl FnOnce() -> T) -> T {
     set_checker_level(level);
     let result = evaluate();
     set_checker_level(outside);
+    result
+}
+
+/// `evaluate` in the next state, whose level `TLCGet("level")` is there.
+pub(crate) fn at_next_level<T>(evaluate: impl FnOnce() -> T) -> T {
+    let level = CHECKER_STATS.with(|stats| stats.borrow().level);
+    let ahead = LEVELS_AHEAD.get();
+    LEVELS_AHEAD.set(ahead + 1);
+    let result = at_level(level + 1, evaluate);
+    LEVELS_AHEAD.set(ahead);
+    result
+}
+
+/// The level that `TLCGet("level")` has here.
+pub(super) fn level_read() -> LevelRead {
+    LevelRead {
+        level: CHECKER_STATS.with(|stats| stats.borrow().level),
+        ahead: LEVELS_AHEAD.get(),
+    }
+}
+
+/// `evaluate` with the level that [`level_read`] gave.
+pub(super) fn at_level_read<T>(read: LevelRead, evaluate: impl FnOnce() -> T) -> T {
+    let ahead = LEVELS_AHEAD.replace(read.ahead);
+    let result = at_level(read.level, evaluate);
+    LEVELS_AHEAD.set(ahead);
+    result
+}
+
+/// Whether [`at_next_level`] evaluates what this is asked in.
+pub(super) fn is_in_next_state() -> bool {
+    LEVELS_AHEAD.get() > 0
+}
+
+/// `evaluate` for the value of a constant that the cfg replaces. It has the level and the `Trace`
+/// of the state that a step starts in on both sides of the step, since a constant is the same in all states.
+pub(super) fn at_level_of_constants<T>(evaluate: impl FnOnce() -> T) -> T {
+    let ahead = LEVELS_AHEAD.replace(0);
+    if ahead == 0 {
+        return evaluate();
+    }
+    let level = CHECKER_STATS.with(|stats| stats.borrow().level);
+    let outside = end_trace_at_step_start(true);
+    let result = at_level(level - ahead, evaluate);
+    end_trace_at_step_start(outside);
+    LEVELS_AHEAD.set(ahead);
     result
 }
 
@@ -793,7 +876,7 @@ pub fn clear_resolved_instances() {
     RESOLVED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     PARAMETERIZED_INSTANCES.with(|inst| inst.borrow_mut().clear());
     WRITTEN_INSTANCE_NAMES.with(|names| *names.borrow_mut() = None);
-    RESOLVED_INSTANCE_VARS.with(|v| v.borrow_mut().clear());
+    RESOLVED_ABSTRACT_STATES.with(|v| v.borrow_mut().clear());
     VARYING_INSTANCES.with(|varying| varying.borrow_mut().clear());
 }
 
@@ -821,18 +904,19 @@ pub(crate) fn is_varying_instance(alias: &str) -> bool {
     VARYING_INSTANCES.with(|varying| varying.borrow().contains(alias))
 }
 
-pub fn set_resolved_instance_vars(vars: BTreeMap<Arc<str>, Vec<Arc<str>>>) {
-    RESOLVED_INSTANCE_VARS.with(|v| *v.borrow_mut() = vars);
+pub fn set_resolved_abstract_states(states: BTreeMap<Arc<str>, AbstractState>) {
+    RESOLVED_ABSTRACT_STATES.with(|resolved| *resolved.borrow_mut() = states);
 }
 
-/// The definition names resolved for a non-parameterized `INSTANCE` alias, or
-/// `None` if the alias was not resolved. Lets refinement checking discover the
+/// The names of the definitions without parameters resolved for a non-parameterized
+/// `INSTANCE` alias, or `None` if the alias was not resolved. Lets refinement checking discover the
 /// abstract module's `Init`/`Next` operators without re-loading the module.
 pub fn resolved_instance_def_names(alias: &str) -> Option<Vec<Arc<str>>> {
     RESOLVED_INSTANCES.with(|inst| {
-        inst.borrow()
-            .get(alias)
-            .map(|defs| defs.keys().cloned().collect())
+        inst.borrow().get(alias).map(|defs| {
+            let named = defs.iter().filter(|(_, (params, _))| params.is_empty());
+            named.map(|(name, _)| name.clone()).collect()
+        })
     })
 }
 
@@ -842,10 +926,10 @@ pub fn resolved_instance_definitions(alias: &str) -> Option<super::Definitions> 
     RESOLVED_INSTANCES.with(|inst| inst.borrow().get(alias).cloned())
 }
 
-/// The declared variables of a non-parameterized `INSTANCE` alias's abstract
-/// module, or `None` if the alias was not resolved.
-pub fn resolved_instance_vars(alias: &str) -> Option<Vec<Arc<str>>> {
-    RESOLVED_INSTANCE_VARS.with(|v| v.borrow().get(alias).cloned())
+/// The [`AbstractState`] of a non-parameterized `INSTANCE` alias's module, or `None` if the
+/// alias was not resolved.
+pub fn resolved_abstract_state(alias: &str) -> Option<AbstractState> {
+    RESOLVED_ABSTRACT_STATES.with(|resolved| resolved.borrow().get(alias).cloned())
 }
 
 #[cfg(feature = "profiling")]
@@ -922,17 +1006,16 @@ struct TracePath {
     vars: Vec<Arc<str>>,
     states: Vec<State>,
     parents: Vec<Option<usize>>,
-    current: Option<usize>,
-    at_successor: bool,
-    left_for_next_state: Vec<Vec<Value>>,
+    position: TracePosition,
     symmetric: bool,
 }
 
 impl TracePath {
     fn last_before_current(&self) -> Option<usize> {
-        match self.at_successor {
-            true => self.current,
+        match self.position.at_successor {
+            true => self.position.current,
             false => self
+                .position
                 .current
                 .and_then(|current| self.parents.get(current).copied().flatten()),
         }
@@ -983,7 +1066,7 @@ impl TraceTracking {
     /// Evaluates `Trace` at a successor of the current state when
     /// `at_successor`, at the current state itself otherwise.
     pub(crate) fn at_successor(&self, at_successor: bool) {
-        update_trace_path(|trace| trace.at_successor = at_successor);
+        update_trace_path(|trace| trace.position.at_successor = at_successor);
     }
 }
 
@@ -997,8 +1080,8 @@ impl Drop for TraceTracking {
 /// Evaluates `Trace` at the stored state `index`, when `Trace` is tracked.
 pub(crate) fn evaluate_trace_at(index: usize) {
     update_trace_path(|trace| {
-        trace.current = Some(index);
-        trace.at_successor = false;
+        trace.position.current = Some(index);
+        trace.position.at_successor = false;
     });
 }
 
@@ -1011,9 +1094,7 @@ pub(crate) fn track_trace(vars: &[Arc<str>], symmetric: bool) -> TraceTracking {
         vars: vars.to_vec(),
         states: Vec::new(),
         parents: Vec::new(),
-        current: None,
-        at_successor: false,
-        left_for_next_state: Vec::new(),
+        position: TracePosition::default(),
         symmetric,
     };
     TraceTracking(TRACE_PATH.with(|cell| cell.borrow_mut().replace(trace)))
@@ -1072,15 +1153,60 @@ pub(crate) fn enter_next_state(env: &Env) {
             .iter()
             .filter_map(|var| env.get(var).cloned())
             .collect();
-        trace.left_for_next_state.push(left);
+        trace.position.left_for_next_state.push(left);
     });
 }
 
 /// Returns from the next state [`enter_next_state`] entered.
 pub(crate) fn leave_next_state() {
     update_trace_path(|trace| {
-        trace.left_for_next_state.pop();
+        trace.position.left_for_next_state.pop();
     });
+}
+
+/// `evaluate`, which reads the state after a step from the state that `env` holds: `Trace` ends
+/// with both and `TLCGet("level")` is that of the later one.
+pub(crate) fn after_step_from<T>(env: &Env, evaluate: impl FnOnce() -> T) -> T {
+    enter_next_state(env);
+    let result = at_next_level(evaluate);
+    leave_next_state();
+    result
+}
+
+/// Where `Trace` ends here, if it is tracked. A state counts as a successor of the one that it
+/// was reached from, so that a trace has one position.
+pub(super) fn trace_position() -> Option<TracePosition> {
+    TRACE_PATH.with(|cell| {
+        let trace = cell.borrow();
+        let trace = trace.as_ref()?;
+        Some(TracePosition {
+            current: trace.last_before_current(),
+            at_successor: true,
+            ..trace.position.clone()
+        })
+    })
+}
+
+/// `evaluate` with `Trace` ending where it did at `position`.
+pub(super) fn at_trace_position<T>(position: &TracePosition, evaluate: impl FnOnce() -> T) -> T {
+    let mut outside = None;
+    update_trace_path(|trace| {
+        outside = Some(std::mem::replace(&mut trace.position, position.clone()));
+    });
+    let result = evaluate();
+    if let Some(outside) = outside {
+        update_trace_path(|trace| trace.position = outside);
+    }
+    result
+}
+
+/// Ends `Trace` with the state that the step starts in, or no longer, and gives what it was.
+fn end_trace_at_step_start(at_step_start: bool) -> bool {
+    let mut outside = false;
+    update_trace_path(|trace| {
+        outside = std::mem::replace(&mut trace.position.at_step_start, at_step_start);
+    });
+    outside
 }
 
 fn state_record(vars: &[Arc<str>], values: &[Value]) -> Value {
@@ -1121,17 +1247,23 @@ pub(crate) fn current_trace(env: &Env) -> Result<Value, EvalError> {
             .iter()
             .filter_map(|var| env.get(var).cloned())
             .collect();
-        let records = trace
-            .path_to(trace.last_before_current())
+        let path = trace.path_to(trace.last_before_current());
+        let shown = match trace.position.at_step_start {
+            true => path.len() + 1,
+            false => usize::MAX,
+        };
+        let records = path
             .into_iter()
             .map(|state| state_record(&trace.vars, &state.values))
             .chain(
                 trace
+                    .position
                     .left_for_next_state
                     .iter()
                     .map(|values| state_record(&trace.vars, values)),
             )
             .chain(std::iter::once(state_record(&trace.vars, &current)))
+            .take(shown)
             .collect();
         Ok(Value::tuple(records))
     })

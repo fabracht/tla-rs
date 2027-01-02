@@ -5,6 +5,7 @@ use std::fs::File;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -16,27 +17,35 @@ use crate::ast::InstanceDecl;
 use crate::ast::{
     AsFunction, Env, Expr, IntDomain, SafetyProperty, Spec, State, Transition, Value,
 };
+use crate::conditions::{Condition, Conditions};
 use crate::eval::{
     CheckerStats as EvalCheckerStats, Definitions, EvalContext, EvalError, Generated,
-    InitialStates, Observed, Observer, Successors, bind_state, contains_prime_ref, eval,
-    eval_with_context, evaluation_is_observable, expr_contains, expr_references, loads_tlcext,
-    make_primed_names, observed_initial_states, observed_next_states, reads_variables,
-    set_checker_level, set_initial_states, track_trace, update_checker_stats,
+    InitialStates, Observed, Observer, Origin, ReadRegisters, RunTime, Successors, bind_state,
+    contains_prime_ref, eval, eval_with_context, evaluation_is_observable, expr_contains,
+    expr_references, loads_tlcext, make_primed_names, observed_initial_states,
+    observed_next_states, reads_variables, set_checker_level, set_initial_states, track_trace,
+    update_checker_stats,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::eval::{set_parameterized_instances, set_resolved_instances};
 use crate::export::{DotExport, DotMode, EdgeList, export_dot};
 use crate::found_states::{FoundStates, MAX_VIEW_RENAMINGS, StateView};
 use crate::graph::StateGraph;
+use crate::invariants::{Invariants, Verdict};
 use crate::liveness::{self, LivenessViolation};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{
     InstanceResolution, ModuleError, ModuleRegistry, declared_instances, resolve_instance_list,
     varying_let_instances,
 };
+use crate::register_history::{RegisterHistory, RenamedStates, StateRegisters};
+use crate::shared_values::{HashesValues, forget_hashes};
 use crate::state_budget::{HeldStates, Produced, ReachedLimit, StateLimits};
 use crate::stdlib;
 use crate::symmetry::{Permutation, SymmetryConfig};
+
+/// The least time between two lines on the progress of a search after its first states.
+const SECONDS_BETWEEN_REPORTS: f64 = 1.0;
 
 const SYMMETRY_EXPANSION_STATES: usize = 1_000_000;
 
@@ -267,7 +276,7 @@ pub struct CheckStats {
     pub postcondition_failure: Option<PostconditionFailure>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PropertyStats {
     pub name: Arc<str>,
     pub satisfied: usize,
@@ -375,16 +384,105 @@ pub enum CheckResult {
     PrepareError(PrepareSpecError),
 }
 
+/// The trace that the report of a run shows.
+#[derive(Debug)]
+pub enum ReportedTrace<'r> {
+    /// The states of a behavior up to a violation, a deadlock or an error, and the action that
+    /// led to each.
+    Steps {
+        states: &'r [State],
+        actions: &'r [Option<Arc<str>>],
+        violated_invariant: Option<usize>,
+        violated_property: Option<&'r str>,
+    },
+    Lasso(&'r LivenessViolation),
+}
+
+impl<'r> ReportedTrace<'r> {
+    fn steps(states: &'r [State], actions: &'r [Option<Arc<str>>]) -> Self {
+        Self::Steps {
+            states,
+            actions,
+            violated_invariant: None,
+            violated_property: None,
+        }
+    }
+
+    fn of_property(violation: &'r PropertyViolation) -> Self {
+        Self::Steps {
+            states: &violation.trace,
+            actions: &violation.actions,
+            violated_invariant: None,
+            violated_property: Some(&violation.property),
+        }
+    }
+
+    fn of_invariant(counterexample: &'r Counterexample) -> Self {
+        Self::Steps {
+            states: &counterexample.trace,
+            actions: &counterexample.actions,
+            violated_invariant: Some(counterexample.violated_invariant),
+            violated_property: None,
+        }
+    }
+
+    /// The first trace recorded under [`CheckerConfig::continue_on_violation`], as the report
+    /// shows them: that of a property before that of an invariant.
+    fn first_recorded(stats: &'r CheckStats) -> Option<Self> {
+        let property = stats.property_violation_traces.first();
+        property
+            .map(Self::of_property)
+            .or_else(|| stats.violation_traces.first().map(Self::of_invariant))
+    }
+}
+
 impl CheckResult {
+    /// The trace that ends the run, or the first one recorded when it ends without any.
+    pub fn reported_trace(&self) -> Option<ReportedTrace<'_>> {
+        match self {
+            CheckResult::InvariantViolation(counterexample, _) => {
+                Some(ReportedTrace::of_invariant(counterexample))
+            }
+            CheckResult::RefinementViolation(violation, _) => {
+                Some(ReportedTrace::steps(&violation.trace, &violation.actions))
+            }
+            CheckResult::PropertyViolation(violation, _) => {
+                Some(ReportedTrace::of_property(violation))
+            }
+            CheckResult::LivenessViolation(violation, _) => Some(ReportedTrace::Lasso(violation)),
+            CheckResult::Deadlock(trace, actions, _)
+            | CheckResult::NextError(_, trace, actions, ..)
+            | CheckResult::SuccessorError(_, _, trace, actions, ..)
+            | CheckResult::InvariantError(_, trace, actions, ..) => {
+                Some(ReportedTrace::steps(trace, actions))
+            }
+            CheckResult::Ok(stats)
+            | CheckResult::PostconditionFailure(_, stats)
+            | CheckResult::InitError(_, stats)
+            | CheckResult::LivenessError(_, stats)
+            | CheckResult::MaxStatesExceeded { stats, .. }
+            | CheckResult::MaxDepthExceeded { stats, .. }
+            | CheckResult::MaxTimeExceeded(stats) => ReportedTrace::first_recorded(stats),
+            CheckResult::NoInitialStates | CheckResult::PrepareError(_) => None,
+        }
+    }
+
     /// The statistics of a search that recorded violations, under
     /// [`CheckerConfig::continue_on_violation`], before the evaluation error it ended at.
     pub fn violations_before_error(&self) -> Option<&CheckStats> {
+        self.stats_before_error()
+            .filter(|stats| stats.violation_count > 0)
+    }
+
+    /// The statistics of a search that ended at an evaluation error, if it recorded violations or
+    /// counted definitions ([`CheckerConfig::count_properties`]) until then.
+    pub fn stats_before_error(&self) -> Option<&CheckStats> {
         match self {
             CheckResult::InitError(_, stats)
             | CheckResult::NextError(.., stats)
             | CheckResult::SuccessorError(.., stats)
             | CheckResult::InvariantError(.., stats) => {
-                (stats.violation_count > 0).then_some(stats)
+                (stats.violation_count > 0 || !stats.property_stats.is_empty()).then_some(stats)
             }
             _ => None,
         }
@@ -857,69 +955,30 @@ fn check_constant_module(
     }
 }
 
-/// Why the spec cannot use a `FiniteSets` operator it uses (`Cardinality`,
-/// `IsFiniteSet`) in its behavior, assumptions, properties or definitions
-/// (`defs`): FiniteSets is not imported, by `EXTENDS` (directly or through the
-/// user modules it extends) or by an unnamed `INSTANCE`, as SANY reports it.
-pub fn unimported_standard_operator(
+/// Why the spec cannot use a name that it uses, as SANY reports it: an operator of a standard
+/// module that is not imported, by `EXTENDS` (directly or through the user modules it extends) or
+/// by an unnamed `INSTANCE`, or a name that nothing declares, defines or imports. That holds for
+/// each module that the spec reaches or that is nested in one, and without a `spec_path` for the
+/// standard operators of the spec itself.
+pub fn unknown_operator(
     spec: &Spec,
-    defs: &Definitions,
     #[cfg(not(target_arch = "wasm32"))] spec_path: Option<&std::path::Path>,
 ) -> Option<String> {
-    let mut imported: BTreeSet<Arc<str>> = spec
-        .instances
-        .iter()
-        .filter(|inst| inst.alias.is_none())
-        .map(|inst| inst.module_name.clone())
-        .collect();
-    let mut pending: Vec<Arc<str>> = spec.extends.clone();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut registry = ModuleRegistry::for_spec(spec);
-    while let Some(module) = pending.pop() {
-        if !imported.insert(module.clone()) || stdlib::is_stdlib_module(&module) {
-            continue;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(spec_path) = spec_path
-            && let Ok(loaded) = registry.load(&module, spec_path)
-        {
-            pending.extend(loaded.extends.iter().cloned());
-            pending.extend(
-                loaded
-                    .instances
-                    .iter()
-                    .filter(|inst| inst.alias.is_none())
-                    .map(|inst| inst.module_name.clone()),
-            );
-        }
+    if let Some(path) = spec_path {
+        return ModuleRegistry::for_spec(spec).unknown_operator(spec, path);
     }
-    if imported.contains("FiniteSets") {
-        return None;
-    }
-    let exprs: Vec<&Expr> = spec
-        .init
-        .iter()
-        .chain(spec.next.iter())
-        .chain(spec.invariants.iter())
-        .chain(spec.assumes.iter())
-        .chain(spec.temporal_assumptions.iter())
-        .chain(defs.values().map(|(_, body)| body.as_ref()))
+    let unnamed = spec.instances.iter().filter(|inst| inst.alias.is_none());
+    let imported: Vec<&Arc<str>> = unnamed
+        .map(|inst| &inst.module_name)
+        .chain(&spec.extends)
         .collect();
-    let uses = |leaf: &dyn Fn(&Expr) -> bool| {
-        exprs
-            .iter()
-            .any(|expr| crate::eval::refers_through_definitions(expr, defs, leaf))
+    let is_imported = |name: &str| {
+        let gives = |module: &&Arc<str>| stdlib::definition_seen_through(module, name).is_some();
+        imported.iter().any(gives)
     };
-    let operator = if uses(&|node| matches!(node, Expr::Cardinality(_))) {
-        "Cardinality"
-    } else if uses(&|node| matches!(node, Expr::IsFiniteSet(_))) {
-        "IsFiniteSet"
-    } else {
-        return None;
-    };
-    Some(format!(
-        "Unknown operator `{operator}`: it is defined in the standard module FiniteSets, which the spec does not extend (add FiniteSets to EXTENDS)"
-    ))
+    let name = stdlib::unimported_operator(spec, is_imported)?;
+    Some(stdlib::not_imported(name, stdlib::defining_module(name)?))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -927,7 +986,6 @@ fn load_module_extends(
     name: &Arc<str>,
     spec_path: &std::path::Path,
     registry: &mut ModuleRegistry,
-    domains: &mut crate::ast::Env,
     extended_defs: &mut Definitions,
     ancestors: &mut Vec<Arc<str>>,
     merged: &Definitions,
@@ -957,18 +1015,9 @@ fn load_module_extends(
 
     ancestors.push(name.clone());
     for ext in &child_extends {
-        if stdlib::is_stdlib_module(ext) {
-            stdlib::load_module(ext, domains);
-        } else {
-            is_merged &= load_module_extends(
-                ext,
-                spec_path,
-                registry,
-                domains,
-                extended_defs,
-                ancestors,
-                merged,
-            )?;
+        if !registry.is_standard(ext, spec_path) {
+            is_merged &=
+                load_module_extends(ext, spec_path, registry, extended_defs, ancestors, merged)?;
         }
     }
     ancestors.pop();
@@ -992,7 +1041,7 @@ fn load_instanced_module(
     spec_path: &std::path::Path,
     quiet: bool,
 ) -> Result<(), PrepareSpecError> {
-    if stdlib::is_stdlib_module(name) || !loaded.insert(name.clone()) {
+    if registry.is_standard(name, spec_path) || !loaded.insert(name.clone()) {
         return Ok(());
     }
     match registry.load(name, spec_path) {
@@ -1120,7 +1169,8 @@ fn substitute_constants(
             Some(&arity) => {
                 let definition = substituted_definition(name, target, arity, defs)
                     .map_err(PrepareSpecError::ConstantSubstitution)?;
-                operator_definitions.push((name.clone(), definition.clone()));
+                operator_definitions
+                    .push((name.clone(), replaced_operator(name, definition, defs)));
             }
             None => match defs.get(name).map(|(_, body)| body.as_ref()) {
                 Some(Expr::ReplacedConstant(..)) => varying.push(substitution),
@@ -1177,6 +1227,20 @@ fn substitute_in_one_another(
     Ok(())
 }
 
+/// `definition` for the constant operator `name`, which is evaluated as a replaced constant is
+/// if it varies in the search.
+fn replaced_operator(
+    name: &Arc<str>,
+    (params, body): &(Vec<Arc<str>>, Arc<Expr>),
+    defs: &Definitions,
+) -> (Vec<Arc<str>>, Arc<Expr>) {
+    if !crate::eval::varies_in_search(body, defs, &[]) {
+        return (params.clone(), body.clone());
+    }
+    let body = Expr::ReplacedConstant(name.clone(), Box::new((**body).clone()));
+    (params.clone(), Arc::new(body))
+}
+
 /// The definition of the constant `name` as one that stands for the definition `target`.
 pub(crate) fn replaced_constant(name: &Arc<str>, target: &Arc<str>) -> (Vec<Arc<str>>, Arc<Expr>) {
     let definition = Box::new(Expr::Var(target.clone()));
@@ -1211,7 +1275,7 @@ fn resolve_run_instances(
         .collect();
     let mut instances = Vec::new();
     while let Some((inst, enclosing)) = pending.pop_front() {
-        if stdlib::is_stdlib_module(&inst.module_name) {
+        if registry.is_standard(&inst.module_name, spec_path) {
             instances.push(inst);
             continue;
         }
@@ -1279,11 +1343,11 @@ pub(crate) fn load_instances(
                 eprintln!("  Resolved {} instance(s)", total);
             }
             let varying = varying_let_instances(&instances, &resolution, spec, spec_path);
-            let (static_instances, param_instances, instance_vars) = resolution;
+            let (static_instances, param_instances, abstract_states) = resolution;
             set_resolved_instances(static_instances);
             set_parameterized_instances(param_instances);
             crate::eval::set_varying_instances(varying);
-            crate::eval::set_resolved_instance_vars(instance_vars);
+            crate::eval::set_resolved_abstract_states(abstract_states);
             crate::scopes::load_renamed_instances(spec, defs);
             let written = defs.values().map(|(_, body)| body.as_ref());
             let run = spec.init.iter().chain(&spec.next).chain(&spec.invariants);
@@ -1329,9 +1393,6 @@ pub fn prepare_spec(
     let user_constants = domains.clone();
     let mut domains = Env::new();
     stdlib::load_builtins(&mut domains);
-    for module in &spec.extends {
-        stdlib::load_module(module, &mut domains);
-    }
     for (k, v) in user_constants
         .into_iter()
         .filter(|(name, _)| spec.constants.contains(name) || !spec.theorem_names.contains(name))
@@ -1346,14 +1407,13 @@ pub fn prepare_spec(
         let mut registry = ModuleRegistry::for_spec(spec);
         let mut ancestors: Vec<Arc<str>> = Vec::new();
         for module in &spec.extends {
-            if stdlib::is_stdlib_module(module) {
+            if registry.is_standard(module, spec_path) {
                 continue;
             }
             is_merged &= load_module_extends(
                 module,
                 spec_path,
                 &mut registry,
-                &mut domains,
                 &mut extended_defs,
                 &mut ancestors,
                 &spec.definitions,
@@ -1384,15 +1444,10 @@ pub fn prepare_spec(
 
     crate::config::bind_model_value_names(&mut domains, spec, &defs);
 
-    for inst in &spec.instances {
-        if stdlib::is_stdlib_module(&inst.module_name) {
-            stdlib::load_module(&inst.module_name, &mut domains);
-        }
-    }
     #[cfg(not(target_arch = "wasm32"))]
-    let unimported = unimported_standard_operator(spec, &defs, spec_path.map(|p| p.as_path()));
+    let unimported = unknown_operator(spec, spec_path.map(|p| p.as_path()));
     #[cfg(target_arch = "wasm32")]
-    let unimported = unimported_standard_operator(spec, &defs);
+    let unimported = unknown_operator(spec);
     if let Some(message) = unimported {
         return Err(PrepareSpecError::ModuleParse(message));
     }
@@ -1569,7 +1624,7 @@ fn check_postconditions(
             level: 0,
             diameter: stats.max_depth_reached.max(1) as i64,
             queue: stats.states_left_on_queue as i64,
-            duration: stats.elapsed_secs as i64,
+            duration: RunTime::Seconds(stats.elapsed_secs as i64),
             generated: stats.states_generated as i64,
         });
         first_failing_postcondition(postconditions, constants.clone(), defs)
@@ -1762,6 +1817,7 @@ fn check_prepared(
         eprintln!("  Computing initial states...");
     }
     let base_env: Env = domains.clone();
+    let invariants = Invariants::new(spec, &base_env, &defs);
     let view = config
         .view
         .as_ref()
@@ -1774,6 +1830,7 @@ fn check_prepared(
              separately, and the search may find more states than TLC"
         );
     }
+    forget_hashes();
     let mut states = FoundStates::new(view);
     let asks_each_copy = config
         .view
@@ -1803,6 +1860,14 @@ fn check_prepared(
         .any(|invariant| crate::eval::varies_within_step(invariant, &defs));
     let asks_each_initial = asks_each_copy || init_properties_vary || invariants_vary;
 
+    let conditions = Conditions::new(&spec.vars, &defs);
+    let constraint_parts: Vec<Option<Condition>> = (config.state_constraints.iter())
+        .map(|constraint| conditions.condition(constraint))
+        .collect();
+    let stored_states_pass = !config.state_constraints.is_empty()
+        && config.action_constraints.is_empty()
+        && constraint_parts.iter().all(Option::is_some)
+        && symmetry.is_empty();
     let state_passes_constraints =
         |state: &State, reusable_env: &mut Env| -> Result<bool, EvalError> {
             if config.state_constraints.is_empty() {
@@ -1813,8 +1878,12 @@ fn check_prepared(
                     reusable_env.insert(var.clone(), val.clone());
                 }
             }
-            for (index, constraint) in config.state_constraints.iter().enumerate() {
-                match eval(constraint, reusable_env, &defs) {
+            let constraints = config.state_constraints.iter().zip(&constraint_parts);
+            for (index, (constraint, parts)) in constraints.enumerate() {
+                let known = parts
+                    .as_ref()
+                    .and_then(|parts| conditions.value(parts, reusable_env));
+                match known.map_or_else(|| eval(constraint, reusable_env, &defs), Ok) {
                     Ok(Value::Bool(true)) => continue,
                     Ok(Value::Bool(false)) => {
                         unjudged.note_false(index);
@@ -1849,14 +1918,14 @@ fn check_prepared(
             spec,
             config,
             defs: &defs,
-            base_env: &base_env,
+            invariants: &invariants,
             symmetry: &symmetry,
             states: &states,
             level: 1,
             kept_diameter: 1,
             queued: 0,
             generated_before: 0,
-            elapsed_secs: &|| 0,
+            run_time: RunTime::Seconds(0),
             is_within: &is_within,
             violated_properties: init_properties_vary.then_some(&violated_properties),
             found: GeneratedStates::default(),
@@ -1922,9 +1991,9 @@ fn check_prepared(
     #[cfg(target_arch = "wasm32")]
     let elapsed_secs = || 0.0_f64;
     #[cfg(not(target_arch = "wasm32"))]
-    let elapsed_secs_i64 = || start_time.elapsed().as_secs() as i64;
+    let run_time = RunTime::Since(start_time);
     #[cfg(target_arch = "wasm32")]
-    let elapsed_secs_i64 = || 0_i64;
+    let run_time = RunTime::Seconds(0);
 
     let mut parent: Vec<Option<usize>> = Vec::new();
     let mut parent_action: Vec<Option<Arc<str>>> = Vec::new();
@@ -1977,7 +2046,7 @@ fn check_prepared(
                         .to_string(),
                 ));
             }
-            match crate::refinement::RefinementSpec::resolve(alias, spec) {
+            match crate::refinement::RefinementSpec::resolve(alias, spec, &defs) {
                 Ok(resolved) => Some(resolved),
                 Err(message) => {
                     return CheckResult::PrepareError(PrepareSpecError::RefinementConfigError(
@@ -1995,6 +2064,7 @@ fn check_prepared(
             && let Err(e) = expand_action_property(
                 name,
                 formula,
+                Origin::Written,
                 &spec.vars,
                 &domains,
                 &defs,
@@ -2032,6 +2102,9 @@ fn check_prepared(
     let mut violation_counts_by_inv: Vec<usize> = vec![0; spec.invariants.len()];
     let mut property_violation_counts: BTreeMap<Arc<str>, usize> = BTreeMap::new();
     let mut excluded_successors: Vec<Vec<State>> = Vec::new();
+    let read_registers = registers_read_by_fairness(spec, &defs);
+    let keeps_registers = needs_liveness_check && !read_registers.is_empty();
+    let mut registers = RegisterHistory::default();
     let max_violation_traces: usize = 10;
     let stats_at_error = |mut stats: CheckStats,
                           diameter: usize,
@@ -2069,7 +2142,7 @@ fn check_prepared(
         })
         .collect();
 
-    let mut property_counters: Vec<PropertyStats> = count_exprs
+    stats.property_stats = count_exprs
         .iter()
         .map(|(name, _)| PropertyStats {
             name: name.clone(),
@@ -2175,7 +2248,7 @@ fn check_prepared(
             level: 1,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: initial_generated as i64,
         });
         let (within_constraints, view_key, verdict, violated_properties) =
@@ -2267,31 +2340,12 @@ fn check_prepared(
             level: 1,
             diameter: 1,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: (initial_generated + stats.transitions) as i64,
         });
-        let violated =
-            verdict.unwrap_or_else(|| first_violated_invariant(spec, &state, &base_env, &defs));
-        let violated = match violated {
-            Ok(violated) => violated,
-            Err(e) => {
-                let dot = do_export(&states, &parent, stored_idx, &all_edges);
-                return CheckResult::InvariantError(
-                    e,
-                    vec![state.clone()],
-                    vec![None],
-                    dot,
-                    InvariantState::Initial,
-                    stats_at_error(
-                        stats,
-                        kept_diameter,
-                        &violation_counts_by_inv,
-                        &property_violation_counts,
-                    ),
-                );
-            }
-        };
-        if let Some(first) = violated {
+        let verdict =
+            verdict.unwrap_or_else(|| invariants.verdict(&state, config.continue_on_violation));
+        for violated in verdict.violated {
             if !config.continue_on_violation {
                 stats.elapsed_secs = elapsed_secs();
                 stats.max_depth_reached = 1;
@@ -2301,7 +2355,7 @@ fn check_prepared(
                     Counterexample {
                         trace: vec![state.clone()],
                         actions: vec![None],
-                        violated_invariant: first,
+                        violated_invariant: violated,
                     },
                     stats,
                 );
@@ -2309,10 +2363,26 @@ fn check_prepared(
             record_invariant_violation(
                 &mut stats,
                 &mut violation_counts_by_inv,
-                first,
+                violated,
                 std::slice::from_ref(&state),
                 &[None],
                 max_violation_traces,
+            );
+        }
+        if let Some(e) = verdict.error {
+            let dot = do_export(&states, &parent, stored_idx, &all_edges);
+            return CheckResult::InvariantError(
+                e,
+                vec![state.clone()],
+                vec![None],
+                dot,
+                InvariantState::Initial,
+                stats_at_error(
+                    stats,
+                    kept_diameter,
+                    &violation_counts_by_inv,
+                    &property_violation_counts,
+                ),
             );
         }
         let violated_properties = violated_properties.unwrap_or_else(|| {
@@ -2409,6 +2479,7 @@ fn check_prepared(
             .invariants
             .iter()
             .any(|invariant| evaluation_is_observable(invariant, &defs));
+    let mut last_report_secs = 0.0;
     while let Some((current_idx, depth)) = queue.pop_front() {
         stats.states_explored += 1;
         stats.states_left_on_queue = queue.len();
@@ -2419,13 +2490,15 @@ fn check_prepared(
             level: depth as i64,
             diameter: kept_diameter as i64,
             queue: queue.len() as i64,
-            duration: elapsed_secs_i64(),
+            duration: run_time,
             generated: stats.states_generated as i64,
         });
 
         let should_report = matches!(stats.states_explored, 1 | 10 | 100)
-            || stats.states_explored.is_multiple_of(1000);
+            || (stats.states_explored.is_multiple_of(1000)
+                && elapsed_secs() >= last_report_secs + SECONDS_BETWEEN_REPORTS);
         if !config.quiet && should_report {
+            last_report_secs = elapsed_secs();
             if stats.states_explored == 1 {
                 eprintln!("  Exploring states...");
             } else if stats.states_explored <= 100 {
@@ -2472,6 +2545,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxStatesExceeded { limit, stats };
         }
@@ -2487,6 +2561,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxDepthExceeded { limit, stats };
         }
@@ -2502,6 +2577,7 @@ fn check_prepared(
                 &spec.invariant_names,
                 &property_violation_counts,
             );
+            stats.states_explored -= 1;
             stats.states_left_on_queue += 1;
             return CheckResult::MaxTimeExceeded(stats);
         }
@@ -2539,7 +2615,7 @@ fn check_prepared(
 
         if !count_exprs.is_empty() {
             for (idx, (_name, expr)) in count_exprs.iter().enumerate() {
-                let entry = &mut property_counters[idx];
+                let entry = &mut stats.property_stats[idx];
                 *entry.depth_total.entry(depth).or_default() += 1;
                 match eval_with_context(expr, &mut env, &defs, &ctx) {
                     Ok(Value::Bool(true)) => {
@@ -2633,14 +2709,14 @@ fn check_prepared(
                     spec,
                     config,
                     defs: &defs,
-                    base_env: &base_env,
+                    invariants: &invariants,
                     symmetry: &symmetry,
                     states: &states,
                     level: depth + 1,
                     kept_diameter,
                     queued: queue.len(),
                     generated_before: stats.states_generated,
-                    elapsed_secs: &elapsed_secs_i64,
+                    run_time,
                     is_within: &is_within,
                     violated_properties: action_properties.vary.then_some(&violated_properties),
                     found: GeneratedStates::default(),
@@ -2751,7 +2827,7 @@ fn check_prepared(
                 level: depth as i64 + 1,
                 diameter: kept_diameter as i64,
                 queue: queue.len() as i64,
-                duration: elapsed_secs_i64(),
+                duration: run_time,
                 generated: stats.states_generated as i64,
             });
             if config.continue_on_violation {
@@ -2811,8 +2887,13 @@ fn check_prepared(
             let violated_as_generated = emission
                 .as_mut()
                 .and_then(|emission| emission.violated_properties.take());
+            let stored_at = match emission {
+                None if stored_states_pass => states.position(&transition.state),
+                _ => None,
+            };
             let within_constraints = match &emission {
                 Some(emission) => Ok(emission.within),
+                None if stored_at.is_some() => Ok(true),
                 None => passes_constraints(&transition, &mut constraint_env, &mut env),
             };
             set_checker_level(depth as i64);
@@ -2839,7 +2920,9 @@ fn check_prepared(
             if let Err(error) = unjudged.judge(spec, &domains, &defs) {
                 return CheckResult::PrepareError(error);
             }
-            let inserted = if within_constraints {
+            let inserted = if let Some(index) = stored_at {
+                Some((index, false))
+            } else if within_constraints {
                 let canonical = symmetry.canonicalize(&transition.state).into_owned();
                 let known_key = emission.as_ref().and_then(|e| e.view_key.clone());
                 set_checker_level(depth as i64 + 1);
@@ -2911,44 +2994,44 @@ fn check_prepared(
                     level: depth as i64 + 1,
                     diameter: kept_diameter as i64,
                     queue: queue.len() as i64,
-                    duration: elapsed_secs_i64(),
+                    duration: run_time,
                     generated: stats.states_generated as i64,
                 });
-                let violated = emission
+                let stored = inserted
+                    .filter(|_| symmetry.is_empty())
+                    .and_then(|(index, _)| states.get(index));
+                let verdict = emission
                     .and_then(|emission| match emission.outcome {
                         Some(Checked::Invariants(verdict)) => Some(verdict),
                         _ => None,
                     })
                     .unwrap_or_else(|| {
-                        first_violated_invariant(spec, &transition.state, &base_env, &defs)
+                        invariants.verdict(stored.unwrap_or(&transition.state), false)
                     });
                 set_checker_level(depth as i64);
                 let error_state = Some(inserted.map_or(current_idx, |(idx, _)| idx));
-                let violated = match violated {
-                    Ok(violated) => violated,
-                    Err(e) => {
-                        let (trace, actions) = successor_trace(&states, &parent, &parent_action);
-                        let dot = do_export(&states, &parent, error_state, &all_edges);
-                        let checked = match inserted {
-                            Some(_) => InvariantState::Explored,
-                            None => InvariantState::Excluded,
-                        };
-                        return CheckResult::InvariantError(
-                            e,
-                            trace,
-                            actions,
-                            dot,
-                            checked,
-                            stats_at_error(
-                                stats,
-                                kept_diameter,
-                                &violation_counts_by_inv,
-                                &property_violation_counts,
-                            ),
-                        );
-                    }
-                };
-                if let Some(first) = violated {
+                if let Some(e) = verdict.error {
+                    let (trace, actions) = successor_trace(&states, &parent, &parent_action);
+                    let dot = do_export(&states, &parent, error_state, &all_edges);
+                    let checked = match inserted {
+                        Some(_) => InvariantState::Explored,
+                        None => InvariantState::Excluded,
+                    };
+                    return CheckResult::InvariantError(
+                        e,
+                        trace,
+                        actions,
+                        dot,
+                        checked,
+                        stats_at_error(
+                            stats,
+                            kept_diameter,
+                            &violation_counts_by_inv,
+                            &property_violation_counts,
+                        ),
+                    );
+                }
+                for violated in verdict.violated {
                     let (trace, actions) = successor_trace(&states, &parent, &parent_action);
                     if !config.continue_on_violation {
                         stats.elapsed_secs = elapsed_secs();
@@ -2958,7 +3041,7 @@ fn check_prepared(
                             Counterexample {
                                 trace,
                                 actions,
-                                violated_invariant: first,
+                                violated_invariant: violated,
                             },
                             stats,
                         );
@@ -2966,7 +3049,7 @@ fn check_prepared(
                     record_invariant_violation(
                         &mut stats,
                         &mut violation_counts_by_inv,
-                        first,
+                        violated,
                         &trace,
                         &actions,
                         max_violation_traces,
@@ -3147,6 +3230,9 @@ fn check_prepared(
                 ),
             );
         }
+        if keeps_registers {
+            registers.note(current_idx, read_registers.among(crate::eval::registers()));
+        }
     }
 
     stats.elapsed_secs = elapsed_secs();
@@ -3158,7 +3244,6 @@ fn check_prepared(
         &spec.invariant_names,
         &property_violation_counts,
     );
-    stats.property_stats = property_counters;
     stats.properties_checked = properties_checked(spec, config, &stats);
 
     if needs_liveness_check {
@@ -3211,6 +3296,7 @@ fn check_prepared(
             defs: &defs,
             config,
             excluded_successors: &excluded_successors,
+            registers: keeps_registers.then_some(&registers),
             renamed_successors: &renamed_successors,
             tableau_properties: &tableau_properties,
             symmetry: &symmetry,
@@ -3249,7 +3335,8 @@ fn limits_without_view(config: &CheckerConfig, bytes: usize, states: usize) -> S
 
 /// The liveness verdict over every state of `spec` instead of those its cfg `VIEW`
 /// keeps, which stand for others whose steps can differ; otherwise why there is none.
-/// `effects` is the state of `TLCSet` and `RandomElement` before the first search.
+/// `effects` is the state of `TLCSet` and `RandomElement` before the first search. An
+/// invariant is not checked again, only evaluated when it has an effect of its own.
 fn liveness_without_view(
     spec: &Spec,
     domains: &Env,
@@ -3259,8 +3346,13 @@ fn liveness_without_view(
     effects: crate::eval::EffectState,
     elapsed_secs: f64,
 ) -> Result<CheckResult, String> {
+    let always = || Box::new(Expr::Lit(Value::Bool(true)));
+    let effects_of_invariants = (spec.invariants.iter())
+        .filter(|invariant| evaluation_is_observable(invariant, defs))
+        .map(|invariant| Expr::Or(Box::new(invariant.clone()), always()))
+        .collect();
     let spec = Spec {
-        invariants: Vec::new(),
+        invariants: effects_of_invariants,
         invariant_names: Vec::new(),
         safety_properties: Vec::new(),
         ..spec.clone()
@@ -3340,43 +3432,10 @@ fn record_invariant_violation(
     }
 }
 
-/// The first invariant a state violates, in declaration order. TLC checks a state's
-/// invariants when the state is generated: a new state once, a state outside the
-/// `CONSTRAINT` every time, and reports only the first one it violates.
-fn first_violated_invariant(
-    spec: &Spec,
-    state: &State,
-    base_env: &Env,
-    defs: &Definitions,
-) -> Result<Option<usize>, EvalError> {
-    if spec.invariants.is_empty() {
-        return Ok(None);
-    }
-    let mut env = base_env.clone();
-    bind_state(&mut env, &spec.vars, state);
-    let ctx = EvalContext {
-        state_vars: spec.vars.clone(),
-    };
-    for (idx, invariant) in spec.invariants.iter().enumerate() {
-        match eval_with_context(invariant, &mut env, defs, &ctx)? {
-            Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(Some(idx)),
-            other => {
-                return Err(EvalError::type_mismatch_ctx(
-                    "Bool",
-                    other,
-                    "invariant evaluation",
-                ));
-            }
-        }
-    }
-    Ok(None)
-}
-
 struct ActionPropertyCheck {
     name: Arc<str>,
-    action: Expr,
-    subscript: Expr,
+    action: Rc<Expr>,
+    subscript: Rc<Expr>,
 }
 
 /// Instantiate each `\A x \in S` around a `[][A]_v` property into concrete
@@ -3384,6 +3443,7 @@ struct ActionPropertyCheck {
 fn expand_action_property(
     name: &Arc<str>,
     formula: &Expr,
+    origin: Origin,
     vars: &[Arc<str>],
     domains: &Env,
     defs: &Definitions,
@@ -3393,15 +3453,15 @@ fn expand_action_property(
         Expr::Forall(var, domain, body) => {
             for element in quantifier_elements(domain, vars, domains, defs)? {
                 let concrete = crate::ast::with_value(var, element, body);
-                expand_action_property(name, &concrete, vars, domains, defs, out)?;
+                expand_action_property(name, &concrete, Origin::Copied, vars, domains, defs, out)?;
             }
             Ok(())
         }
         Expr::BoxAction(action, subscript) => {
             out.push(ActionPropertyCheck {
                 name: name.clone(),
-                action: (**action).clone(),
-                subscript: (**subscript).clone(),
+                action: crate::eval::kept_for_run((**action).clone(), origin),
+                subscript: crate::eval::kept_for_run((**subscript).clone(), origin),
             });
             Ok(())
         }
@@ -3442,7 +3502,8 @@ impl ActionProperties {
     ///
     /// TLC evaluates `A` first, also for a step that does not change `v`, and nothing after
     /// the first violation. That is only done here when the properties vary within a step,
-    /// where `A` can set a register.
+    /// where `A` can set a register. An error in `v` counts only when `A` is FALSE, and one in
+    /// a property after a violated one only with `--continue`.
     fn violated(
         &self,
         env: &mut Env,
@@ -3462,21 +3523,30 @@ impl ActionProperties {
         } in &self.checks
         {
             let mut is_unchanged = |env: &mut Env| -> Result<bool, EvalError> {
-                Ok(eval(subscript, env, defs)? == eval(subscript, successor_env, defs)?)
+                let before = eval(subscript, env, defs)?;
+                let after =
+                    crate::eval::after_step_from(env, || eval(subscript, successor_env, defs))?;
+                crate::eval::values_equal(&before, &after)
             };
-            if !self.vary && is_unchanged(env)? {
+            if !self.vary && matches!(is_unchanged(env), Ok(true)) {
                 continue;
             }
-            match eval_with_context(action, env, defs, ctx)? {
-                Value::Bool(true) => {}
-                Value::Bool(false) if self.vary && is_unchanged(env)? => {}
-                Value::Bool(false) => {
+            let holds = match eval_with_context(action, env, defs, ctx) {
+                Ok(Value::Bool(true)) => Ok(true),
+                Ok(Value::Bool(false)) => is_unchanged(env),
+                Ok(other) => Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+                Err(error) => Err(error),
+            };
+            match holds {
+                Ok(true) => {}
+                Ok(false) => {
                     violated.push(name.clone());
                     if self.vary && !self.continue_on_violation {
                         break;
                     }
                 }
-                other => return Err(EvalError::type_mismatch_ctx("Bool", other, "PROPERTY")),
+                Err(_) if !violated.is_empty() && !self.continue_on_violation => break,
+                Err(error) => return Err(error),
             }
         }
         Ok(violated)
@@ -3530,12 +3600,12 @@ struct Emission {
 struct GeneratedStates {
     count: Cell<usize>,
     /// The new states, told apart by their `VIEW` value or, without a `VIEW`, themselves.
-    new_views: RefCell<HashSet<Value>>,
-    new_states: RefCell<HashSet<State>>,
+    new_views: RefCell<HashSet<Value, HashesValues>>,
+    new_states: RefCell<HashSet<State, HashesValues>>,
     /// By the position each was generated at.
     emissions: RefCell<BTreeMap<usize, Emission>>,
     /// The ones [`GeneratedStates::is_first_within`] found within the constraints.
-    within: RefCell<HashSet<Transition>>,
+    within: RefCell<HashSet<Transition, HashesValues>>,
 }
 
 impl GeneratedStates {
@@ -3573,7 +3643,7 @@ struct GeneratedChecks<'a> {
     spec: &'a Spec,
     config: &'a CheckerConfig,
     defs: &'a Definitions,
-    base_env: &'a Env,
+    invariants: &'a Invariants<'a>,
     symmetry: &'a SymmetryConfig,
     states: &'a FoundStates<'a>,
     /// The level of the generated states, 1 for the initial ones.
@@ -3581,7 +3651,7 @@ struct GeneratedChecks<'a> {
     kept_diameter: usize,
     queued: usize,
     generated_before: usize,
-    elapsed_secs: &'a dyn Fn() -> i64,
+    run_time: RunTime,
     is_within: &'a dyn Fn(&Transition) -> WithinConstraints,
     /// Given when what a property reads can change from one state to the next.
     violated_properties: Option<&'a dyn Fn(&Transition) -> PropertyVerdict>,
@@ -3597,9 +3667,11 @@ impl GeneratedChecks<'_> {
         let (within, view_key, outcome) = self.judge(&transition.state, within, position);
         set_checker_level(self.level as i64 - 1);
         let stops = match &outcome {
-            None | Some(Checked::Invariants(Ok(None))) => false,
-            Some(Checked::Invariants(Ok(Some(_)))) => !self.config.continue_on_violation,
-            Some(Checked::Invariants(Err(_)) | Checked::Failed(..)) => true,
+            None => false,
+            Some(Checked::Invariants(Verdict { violated, error })) => {
+                error.is_some() || (!violated.is_empty() && !self.config.continue_on_violation)
+            }
+            Some(Checked::Failed(..)) => true,
         };
         let is_initial = self.level == 1;
         let is_new = within && outcome.is_some();
@@ -3676,7 +3748,8 @@ impl GeneratedChecks<'_> {
         }
         let unqueued = usize::from(within && self.level > 1);
         self.set_stats(position, unqueued);
-        let verdict = first_violated_invariant(self.spec, state, self.base_env, self.defs);
+        let checks_all = self.level == 1 && self.config.continue_on_violation;
+        let verdict = self.invariants.verdict(state, checks_all);
         self.set_stats(position, 0);
         (within, view_key, Some(Checked::Invariants(verdict)))
     }
@@ -3698,7 +3771,7 @@ impl GeneratedChecks<'_> {
                 _ => self.kept_diameter.max(self.level),
             } as i64,
             queue: (self.queued + new - unqueued) as i64,
-            duration: (self.elapsed_secs)(),
+            duration: self.run_time,
             generated: generated as i64,
         });
     }
@@ -3727,7 +3800,7 @@ fn successors_by_answer(emissions: &BTreeMap<usize, Emission>, generated: usize)
 type Steps = (Vec<State>, Vec<Option<Arc<str>>>);
 
 enum Checked {
-    Invariants(Result<Option<usize>, EvalError>),
+    Invariants(Verdict),
     Failed(SuccessorCheck, EvalError),
 }
 
@@ -3796,17 +3869,19 @@ fn settle_leftover(
     trace: impl Fn(Transition) -> Steps,
     dot: impl Fn() -> Option<String>,
 ) -> Vec<Result<Leftover, FailedLeftover>> {
-    let (invariant, failed) = match emission.outcome {
-        None => (None, None),
-        Some(Checked::Invariants(Ok(violated))) => (violated, None),
-        Some(Checked::Invariants(Err(e))) => {
+    let (invariants, failed) = match emission.outcome {
+        None => (Vec::new(), None),
+        Some(Checked::Invariants(Verdict { violated, error })) => {
             let checked = match emission.within {
                 true => InvariantState::Explored,
                 false => InvariantState::Excluded,
             };
-            (None, Some((FailedCheck::Invariant(checked), e)))
+            (
+                violated,
+                error.map(|e| (FailedCheck::Invariant(checked), e)),
+            )
         }
-        Some(Checked::Failed(check, e)) => (None, Some((FailedCheck::Successor(check), e))),
+        Some(Checked::Failed(check, e)) => (Vec::new(), Some((FailedCheck::Successor(check), e))),
     };
     let (properties, failed) = match emission.violated_properties {
         None => (Vec::new(), failed),
@@ -3816,11 +3891,11 @@ fn settle_leftover(
             Some((FailedCheck::Successor(SuccessorCheck::ActionProperty), e)),
         ),
     };
-    if invariant.is_none() && properties.is_empty() && failed.is_none() {
+    if invariants.is_empty() && properties.is_empty() && failed.is_none() {
         return Vec::new();
     }
     let (trace, actions) = trace(emission.transition);
-    let invariant = invariant.map(|violated_invariant| {
+    let invariants = invariants.into_iter().map(|violated_invariant| {
         Leftover::Invariant(Counterexample {
             trace: trace.clone(),
             actions: actions.clone(),
@@ -3841,8 +3916,7 @@ fn settle_leftover(
         steps: (trace.clone(), actions.clone()),
         dot: dot(),
     });
-    invariant
-        .into_iter()
+    invariants
         .chain(properties)
         .map(Ok)
         .chain(failed.map(Err))
@@ -4577,6 +4651,7 @@ struct LivenessContext<'a> {
     defs: &'a Definitions,
     config: &'a CheckerConfig,
     excluded_successors: &'a [Vec<State>],
+    registers: Option<&'a RegisterHistory>,
     renamed_successors: &'a HashMap<(usize, usize), State>,
     tableau_properties: &'a [TableauProperty],
     symmetry: &'a SymmetryConfig,
@@ -4592,6 +4667,7 @@ struct ReducedGraph<'a> {
     all_edges: &'a [EdgeList],
     renamed_successors: &'a HashMap<(usize, usize), State>,
     excluded_successors: &'a [Vec<State>],
+    registers: Option<&'a RegisterHistory>,
 }
 
 /// Why liveness under `SYMMETRY` cannot run on the expanded graph.
@@ -4616,6 +4692,7 @@ struct SymmetryExpansion {
     parent: Vec<Option<usize>>,
     edges: Vec<EdgeList>,
     excluded: Vec<Vec<State>>,
+    sources: RenamedStates,
 }
 
 /// Liveness under `SYMMETRY` is checked on the states and steps of the specification
@@ -4638,14 +4715,17 @@ fn expand_by_symmetry(
         all_edges,
         renamed_successors,
         excluded_successors,
+        registers,
     } = *reduced;
     let reduction = symmetry;
+    let held_by_registers = registers.map(RegisterHistory::values).unwrap_or_default();
     let symmetry = &symmetry.restricted_to(
         states
             .iter()
             .copied()
             .chain(excluded_successors.iter().flatten())
-            .chain(renamed_successors.values()),
+            .chain(renamed_successors.values())
+            .chain(&held_by_registers),
     );
     let group = symmetry
         .group(limit / states.len().max(1))
@@ -4702,6 +4782,7 @@ fn expand_by_symmetry(
         parent: Vec::new(),
         edges: Vec::new(),
         excluded: Vec::new(),
+        sources: RenamedStates::default(),
     };
     let mut origin: Vec<(usize, usize)> = Vec::new();
     let mut queue = VecDeque::new();
@@ -4759,6 +4840,10 @@ fn expand_by_symmetry(
             .map(|state| symmetry.permute(state, &group[rho]))
             .collect();
     }
+    expansion.sources = RenamedStates {
+        origins: origin,
+        renamings: group,
+    };
     Ok(expansion)
 }
 
@@ -4812,6 +4897,7 @@ fn check_liveness_properties(
         defs,
         config,
         excluded_successors,
+        registers,
         renamed_successors,
         tableau_properties,
         symmetry,
@@ -4837,6 +4923,7 @@ fn check_liveness_properties(
             all_edges,
             renamed_successors,
             excluded_successors,
+            registers,
         };
         let limit = config.max_states.unwrap_or(SYMMETRY_EXPANSION_STATES);
         match expand_by_symmetry(symmetry, &reduced, limit, &time_exceeded) {
@@ -4876,22 +4963,25 @@ fn check_liveness_properties(
         .iter()
         .flat_map(|expanded| &expanded.states)
         .collect();
-    let (states, parent, all_edges, renamed_successors, excluded_successors) = match &expansion {
-        Some(expanded) => (
-            &expanded_states[..],
-            &expanded.parent[..],
-            &expanded.edges[..],
-            &no_renaming,
-            &expanded.excluded[..],
-        ),
-        None => (
-            states,
-            parent,
-            all_edges,
-            renamed_successors,
-            excluded_successors,
-        ),
-    };
+    let (states, parent, all_edges, renamed_successors, excluded_successors, renamed) =
+        match &expansion {
+            Some(expanded) => (
+                &expanded_states[..],
+                &expanded.parent[..],
+                &expanded.edges[..],
+                &no_renaming,
+                &expanded.excluded[..],
+                Some(&expanded.sources),
+            ),
+            None => (
+                states,
+                parent,
+                all_edges,
+                renamed_successors,
+                excluded_successors,
+                None,
+            ),
+        };
 
     let mut graph = StateGraph::new();
 
@@ -4946,6 +5036,7 @@ fn check_liveness_properties(
         constants: domains,
         defs,
         next: spec.next.as_ref(),
+        registers: registers.map(|history| StateRegisters { history, renamed }),
     };
     if config.liveness_engine == LivenessEngine::Tableau {
         let table = liveness::FairnessTable::build(&graph, &fairness, &fairness_context)
@@ -5203,6 +5294,18 @@ fn loaded_instances() -> crate::ast::InstanceDefinitions {
     }
 }
 
+/// The registers of `TLCSet` that the fairness conditions of `spec` read.
+fn registers_read_by_fairness(spec: &Spec, defs: &Definitions) -> ReadRegisters {
+    let conditions = spec.fairness.iter().flat_map(|condition| match condition {
+        crate::ast::FairnessConstraint::Weak(subscript, action)
+        | crate::ast::FairnessConstraint::Strong(subscript, action) => [subscript, action],
+    });
+    let conditions = conditions
+        .chain(&spec.temporal_assumptions)
+        .chain(spec.quantified_fairness.iter().map(|(_, _, body)| body));
+    ReadRegisters::of(conditions, defs)
+}
+
 /// The specification's temporal conjuncts once the constants are known: the
 /// fairness conditions a constant `IF`, a quantifier or a recursive operator selects
 /// are fairness as the ones written as conjuncts are, and what remains is left whole.
@@ -5449,46 +5552,82 @@ fn is_tla_identifier(s: &str) -> bool {
 }
 
 pub fn format_value(val: &Value) -> String {
-    match val {
-        Value::Bool(b) => b.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Str(s) => crate::ast::quote_string(s),
-        Value::Model(m) => m.to_string(),
-        Value::IntSet(d) => d.name().to_string(),
-        Value::InfiniteSet(set) => set.to_string(),
-        Value::LazySet(set) => crate::lazy_value::one_level(|| set.to_string()),
-        Value::LazyFn(function) => function.to_string(),
-        Value::Set(s) => {
-            let elems: Vec<_> = s.iter().map(format_value).collect();
-            format!("{{{}}}", elems.join(", "))
-        }
-        Value::Fn(f) => {
-            let pairs: Vec<_> = f
-                .iter()
-                .map(|(k, v)| format!("{} :> {}", format_value(k), format_value(v)))
-                .collect();
-            format!("({})", pairs.join(" @@ "))
-        }
-        Value::Record(r) => {
-            if r.keys().all(|k| is_tla_identifier(k)) {
-                let fields: Vec<_> = r
-                    .iter()
-                    .map(|(k, v)| format!("{} |-> {}", k, format_value(v)))
-                    .collect();
-                format!("[{}]", fields.join(", "))
-            } else {
-                let pairs: Vec<_> = r
-                    .iter()
-                    .map(|(k, v)| format!("{} :> {}", crate::ast::quote_string(k), format_value(v)))
-                    .collect();
-                format!("({})", pairs.join(" @@ "))
+    ValueText(val).to_string()
+}
+
+/// A value written as TLA+.
+struct ValueText<'a>(&'a Value);
+
+impl std::fmt::Display for ValueText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        stacker::maybe_grow(
+            crate::eval::STACK_RED_ZONE,
+            crate::eval::STACK_GROWTH,
+            || self.write(f),
+        )
+    }
+}
+
+impl ValueText<'_> {
+    fn write(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Value::Bool(true) => f.write_str("TRUE"),
+            Value::Bool(false) => f.write_str("FALSE"),
+            Value::Int(i) => write!(f, "{i}"),
+            Value::Str(s) => f.write_str(&crate::ast::quote_string(s)),
+            Value::Model(m) => write!(f, "{m}"),
+            Value::IntSet(d) => f.write_str(d.name()),
+            Value::InfiniteSet(set) => write!(f, "{set}"),
+            Value::LazySet(set) => f.write_str(&crate::lazy_value::one_level(|| set.to_string())),
+            Value::LazyFn(function) => write!(f, "{function}"),
+            Value::Set(s) => {
+                f.write_str("{")?;
+                write_separated(f, ", ", s.iter(), |f, v| write!(f, "{}", ValueText(v)))?;
+                f.write_str("}")
+            }
+            Value::Fn(function) => {
+                f.write_str("(")?;
+                write_separated(f, " @@ ", function.iter(), |f, (k, v)| {
+                    write!(f, "{} :> {}", ValueText(k), ValueText(v))
+                })?;
+                f.write_str(")")
+            }
+            Value::Record(r) if r.keys().all(|k| is_tla_identifier(k)) => {
+                f.write_str("[")?;
+                write_separated(f, ", ", r.iter(), |f, (k, v)| {
+                    write!(f, "{k} |-> {}", ValueText(v))
+                })?;
+                f.write_str("]")
+            }
+            Value::Record(r) => {
+                f.write_str("(")?;
+                write_separated(f, " @@ ", r.iter(), |f, (k, v)| {
+                    write!(f, "{} :> {}", crate::ast::quote_string(k), ValueText(v))
+                })?;
+                f.write_str(")")
+            }
+            Value::Tuple(t) => {
+                f.write_str("<<")?;
+                write_separated(f, ", ", t.iter(), |f, v| write!(f, "{}", ValueText(v)))?;
+                f.write_str(">>")
             }
         }
-        Value::Tuple(t) => {
-            let elems: Vec<_> = t.iter().map(format_value).collect();
-            format!("<<{}>>", elems.join(", "))
-        }
     }
+}
+
+fn write_separated<T>(
+    f: &mut std::fmt::Formatter<'_>,
+    separator: &str,
+    items: impl Iterator<Item = T>,
+    write_item: impl Fn(&mut std::fmt::Formatter<'_>, T) -> std::fmt::Result,
+) -> std::fmt::Result {
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            f.write_str(separator)?;
+        }
+        write_item(f, item)?;
+    }
+    Ok(())
 }
 
 const VALUE_NOTE_CHARS: usize = 200;
@@ -5624,6 +5763,14 @@ fn json_string(s: &str) -> String {
 /// is not a list of elements has `"elements": null`, which the object for a record
 /// never has: no value is written as `null`.
 pub fn value_to_json(val: &Value) -> String {
+    stacker::maybe_grow(
+        crate::eval::STACK_RED_ZONE,
+        crate::eval::STACK_GROWTH,
+        || json_of_value(val),
+    )
+}
+
+fn json_of_value(val: &Value) -> String {
     match val {
         Value::Bool(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
@@ -5754,7 +5901,17 @@ fn is_boolean_shaped(expr: &Expr) -> bool {
 }
 
 fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
-    let uses = |e: &Expr| expr_references(e, name) || expr_contains(e, def_body);
+    let is_copy =
+        |other: &str, body: &Expr| crate::ast::is_local_key_of(other, name) && body == def_body;
+    let copies: Vec<&Arc<str>> = (spec.definitions.iter())
+        .filter(|(other, (_, body))| is_copy(other, body))
+        .map(|(other, _)| other)
+        .collect();
+    let uses = |e: &Expr| {
+        expr_references(e, name)
+            || copies.iter().any(|copy| expr_references(e, copy))
+            || expr_contains(e, def_body)
+    };
     if let Some(init) = &spec.init
         && uses(init)
     {
@@ -5786,7 +5943,7 @@ fn predicate_is_used(spec: &Spec, name: &Arc<str>, def_body: &Expr) -> bool {
     }
     spec.definitions
         .iter()
-        .any(|(other, (_, body))| other != name && uses(body))
+        .any(|(other, (_, body))| other != name && !copies.contains(&other) && uses(body))
 }
 
 /// Whether an `init` for which no state was found has none, so that every property
@@ -5832,7 +5989,7 @@ pub fn unchecked_predicate_warning(spec: &Spec, config: &CheckerConfig) -> Optio
         .filter_map(|(name, (params, body))| {
             let body: &Expr = body;
             let looks_unchecked = params.is_empty()
-                && !crate::ast::is_local_key(name)
+                && crate::ast::definition_display(name) == **name
                 && !spec.theorem_names.contains(name)
                 && is_boolean_shaped(body)
                 && spec.vars.iter().any(|v| expr_references(body, v))
@@ -5933,10 +6090,53 @@ fn postcondition_failure_json(failure: &PostconditionFailure) -> String {
     )
 }
 
+/// The `"stats"` member of a result and, when definitions are counted, the `"properties"` one.
+fn outcome_json(stats: &CheckStats) -> String {
+    let counted: Vec<String> = stats.property_stats.iter().map(property_json).collect();
+    let properties = match counted.is_empty() {
+        true => String::new(),
+        false => format!(r#", "properties": [{}]"#, counted.join(", ")),
+    };
+    format!(r#""stats": {}{properties}"#, stats_json(stats))
+}
+
+fn property_json(property: &PropertyStats) -> String {
+    let PropertyStats {
+        name,
+        satisfied,
+        violated,
+        errors,
+        ..
+    } = property;
+    let total = satisfied + violated + errors;
+    let ratio = match total {
+        0 => 0.0,
+        total => *satisfied as f64 / total as f64,
+    };
+    let depths: Vec<String> = property
+        .depth_total
+        .iter()
+        .map(|(depth, total)| {
+            let satisfied = property.depth_satisfied.get(depth).copied().unwrap_or(0);
+            format!(r#"{{"depth": {depth}, "satisfied": {satisfied}, "total": {total}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"name": {}, "satisfied": {satisfied}, "violated": {violated}, "errors": {errors}, "total": {total}, "ratio": {ratio:.3}, "depth_breakdown": [{}]}}"#,
+        json_string(name),
+        depths.join(", ")
+    )
+}
+
+/// The JSON object for an `error` found before there is a [`CheckResult`].
+pub fn error_to_json(error: &str) -> String {
+    format!(r#"{{"status": "error", "error": {}}}"#, json_string(error))
+}
+
 pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
     let stats_before_error = result
-        .violations_before_error()
-        .map(|stats| format!(r#", "stats": {}"#, stats_json(stats)))
+        .stats_before_error()
+        .map(|stats| format!(", {}", outcome_json(stats)))
         .unwrap_or_default();
     match result {
         CheckResult::Ok(stats) => {
@@ -5950,38 +6150,7 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             };
             parts.push(format!(r#""status": "{}""#, status));
 
-            parts.push(format!(r#""stats": {}"#, stats_json(stats)));
-
-            if !stats.property_stats.is_empty() {
-                let props: Vec<String> = stats
-                    .property_stats
-                    .iter()
-                    .map(|p| {
-                        let total = p.satisfied + p.violated + p.errors;
-                        let ratio = if total > 0 {
-                            p.satisfied as f64 / total as f64
-                        } else {
-                            0.0
-                        };
-                        let depth_entries: Vec<String> = p
-                            .depth_total
-                            .iter()
-                            .map(|(&d, &t)| {
-                                let s = p.depth_satisfied.get(&d).copied().unwrap_or(0);
-                                format!(
-                                    r#"{{"depth": {}, "satisfied": {}, "total": {}}}"#,
-                                    d, s, t
-                                )
-                            })
-                            .collect();
-                        format!(
-                            r#"{{"name": {}, "satisfied": {}, "violated": {}, "errors": {}, "total": {}, "ratio": {:.3}, "depth_breakdown": [{}]}}"#,
-                            json_string(&p.name), p.satisfied, p.violated, p.errors, total, ratio, depth_entries.join(", ")
-                        )
-                    })
-                    .collect();
-                parts.push(format!(r#""properties": [{}]"#, props.join(", ")));
-            }
+            parts.push(outcome_json(stats));
 
             if !stats.properties_checked.is_empty() {
                 let names: Vec<String> = stats
@@ -5995,9 +6164,9 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
             format!("{{{}}}", parts.join(", "))
         }
         CheckResult::PostconditionFailure(failure, stats) => format!(
-            r#"{{"status": "postcondition_violation", "postcondition": {}, "stats": {}}}"#,
+            r#"{{"status": "postcondition_violation", "postcondition": {}, {}}}"#,
             postcondition_failure_json(failure),
-            stats_json(stats)
+            outcome_json(stats)
         ),
         CheckResult::InvariantViolation(cex, stats) => {
             let inv_name = spec
@@ -6007,37 +6176,37 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .map(|n| json_string(n))
                 .unwrap_or_else(|| "null".to_string());
             format!(
-                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "invariant_violation", "invariant_index": {}, "invariant_name": {}, "trace": {}, {}}}"#,
                 cex.violated_invariant,
                 inv_name,
                 trace_to_json_with_actions(&cex.trace, &cex.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::RefinementViolation(violation, stats) => {
             let kind = if violation.at_init { "init" } else { "step" };
             format!(
-                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "refinement_violation", "alias": {}, "at": "{}", "trace": {}, {}}}"#,
                 json_string(&violation.alias),
                 kind,
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::PropertyViolation(violation, stats) => {
             format!(
-                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "property_violation", "property": {}, "kind": "{}", "trace": {}, {}}}"#,
                 json_string(&violation.property),
                 property_violation_kind_name(violation.kind),
                 trace_to_json_with_actions(&violation.trace, &violation.actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::Deadlock(trace, actions, stats) => {
             format!(
-                r#"{{"status": "deadlock", "trace": {}, "stats": {}}}"#,
+                r#"{{"status": "deadlock", "trace": {}, {}}}"#,
                 trace_to_json_with_actions(trace, actions, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::InitError(e, _) => {
@@ -6074,28 +6243,28 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
                 .as_deref()
                 .map_or("null".to_string(), json_string);
             format!(
-                r#"{{"status": "liveness_error", "property": {}, "error": {}, "stats": {}}}"#,
+                r#"{{"status": "liveness_error", "property": {}, "error": {}, {}}}"#,
                 property,
                 json_string(&format_eval_error(&error.error)),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
         CheckResult::MaxStatesExceeded { stats, .. } => {
             format!(
-                r#"{{"status": "max_states_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_states_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::MaxDepthExceeded { stats, .. } => {
             format!(
-                r#"{{"status": "max_depth_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_depth_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::MaxTimeExceeded(stats) => {
             format!(
-                r#"{{"status": "max_time_exceeded", "stats": {}}}"#,
-                stats_json(stats)
+                r#"{{"status": "max_time_exceeded", {}}}"#,
+                outcome_json(stats)
             )
         }
         CheckResult::NoInitialStates => r#"{"status": "no_initial_states"}"#.to_string(),
@@ -6181,72 +6350,104 @@ pub fn check_result_to_json(result: &CheckResult, spec: &Spec) -> String {
         }
         CheckResult::LivenessViolation(violation, stats) => {
             format!(
-                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, "stats": {}}}"#,
+                r#"{{"status": "liveness_violation", "property": {}, "prefix": {}, "cycle": {}, {}}}"#,
                 json_string(&violation.property),
                 trace_to_json(&violation.prefix, &spec.vars),
                 trace_to_json(&violation.cycle, &spec.vars),
-                stats_json(stats)
+                outcome_json(stats)
             )
         }
+    }
+}
+
+/// The JSON that `--trace-json` writes: the states of a trace, each with the action that led to
+/// it, or for a liveness violation those before the cycle and those of the cycle.
+#[cfg(not(target_arch = "wasm32"))]
+fn reported_trace_json(trace: &ReportedTrace<'_>, vars: &[Arc<str>]) -> String {
+    match trace {
+        ReportedTrace::Steps {
+            states, actions, ..
+        } => trace_to_json_with_actions(states, actions, vars),
+        ReportedTrace::Lasso(violation) => format!(
+            r#"{{"property": {}, "prefix": {}, "cycle": {}}}"#,
+            json_string(&violation.property),
+            trace_to_json(&violation.prefix, vars),
+            trace_to_json(&violation.cycle, vars)
+        ),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_trace_json(
     path: &std::path::Path,
-    trace: &[State],
-    actions: &[Option<Arc<str>>],
+    trace: &ReportedTrace<'_>,
     vars: &[Arc<str>],
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-    writeln!(file, "{}", trace_to_json_with_actions(trace, actions, vars))
+    writeln!(file, "{}", reported_trace_json(trace, vars))
 }
 
+/// Writes `trace` for `--replay`. That of a liveness violation goes once around the cycle, back
+/// to its first state.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_counterexample_json(
     path: &std::path::Path,
-    cex: &Counterexample,
-    spec_path: Option<&str>,
-    vars: &[Arc<str>],
-    invariant_name: Option<&str>,
+    trace: &ReportedTrace<'_>,
+    spec_path: &str,
+    spec: &Spec,
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path)?;
-
-    let spec_file = spec_path
-        .map(json_string)
-        .unwrap_or_else(|| "null".to_string());
-    let inv_name = invariant_name
-        .map(json_string)
-        .unwrap_or_else(|| "null".to_string());
-    let vars_json: Vec<String> = vars.iter().map(|v| json_string(v)).collect();
-
-    let mut trace_entries: Vec<String> = Vec::new();
-    for (i, state) in cex.trace.iter().enumerate() {
-        let action = cex
-            .actions
-            .get(i)
-            .and_then(|a| a.as_ref())
-            .map(|s| json_string(s))
-            .unwrap_or_else(|| "null".to_string());
-        trace_entries.push(format!(
-            "{{\"action\": {}, \"state\": {}}}",
-            action,
-            state_to_json(state, vars)
-        ));
-    }
-
-    let json = format!(
-        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, "vars": [{}], "trace": [{}]}}"#,
-        spec_file,
-        inv_name,
-        cex.violated_invariant,
-        vars_json.join(", "),
-        trace_entries.join(", ")
-    );
-
-    writeln!(file, "{}", json)
+    let (invariant, property, actions) = match trace {
+        ReportedTrace::Steps {
+            actions,
+            violated_invariant,
+            violated_property,
+            ..
+        } => (*violated_invariant, *violated_property, *actions),
+        ReportedTrace::Lasso(violation) => (None, Some(violation.property.as_str()), &[][..]),
+    };
+    let property = property
+        .map(|name| format!(r#""property": {}, "#, json_string(name)))
+        .unwrap_or_default();
+    let states: Vec<&State> = match trace {
+        ReportedTrace::Steps { states, .. } => states.iter().collect(),
+        ReportedTrace::Lasso(violation) => {
+            let around = violation
+                .cycle
+                .iter()
+                .skip(1)
+                .chain(violation.cycle.first());
+            violation.prefix.iter().chain(around).collect()
+        }
+    };
+    let null = || "null".to_string();
+    let entries: Vec<String> = states
+        .iter()
+        .enumerate()
+        .map(|(i, state)| {
+            let action = actions.get(i).and_then(Option::as_deref);
+            format!(
+                "{{\"action\": {}, \"state\": {}}}",
+                action.map_or_else(null, json_string),
+                state_to_json(state, &spec.vars)
+            )
+        })
+        .collect();
+    let invariant_name = invariant
+        .and_then(|index| spec.invariant_names.get(index))
+        .and_then(Option::as_deref);
+    let vars: Vec<String> = spec.vars.iter().map(|name| json_string(name)).collect();
+    writeln!(
+        file,
+        r#"{{"spec_file": {}, "invariant": {}, "violated_invariant_index": {}, {property}"vars": [{}], "trace": [{}]}}"#,
+        json_string(spec_path),
+        invariant_name.map_or_else(null, json_string),
+        invariant.map_or_else(null, |index| index.to_string()),
+        vars.join(", "),
+        entries.join(", ")
+    )
 }
 
 #[cfg(test)]

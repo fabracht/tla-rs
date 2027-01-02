@@ -195,13 +195,13 @@ Infinite stuttering is always considered, as in TLC, so an action that may stall
 
 These flags are for understanding *how* a protocol fails, not just *whether* it fails.
 
-Without `--continue`, the checker stops at the first violation. With it, all violations are collected and counted per-invariant across the full state space. When an evaluation error ends the search, the violations found before it are listed, then the error, and the exit status is the error's, as in TLC:
+Without `--continue`, the checker stops at the first violation. With it, violations are collected and counted per-invariant across the full state space: all of an initial state, and the first violated invariant of any other state, as in TLC. When an evaluation error ends the search, the violations found before it are listed, then the error, and the exit status is the error's, as in TLC:
 
 ```bash
 tla spec.tla --allow-deadlock --continue
 ```
 
-`--count-satisfying` measures what fraction of reachable states satisfy a predicate. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing. States in which the definition has no boolean value, because its evaluation fails, count as not satisfying it, and a line below the result says how many there are and why:
+`--count-satisfying` measures what fraction of reachable states satisfy a predicate, or of the states checked when the search ends early. Add `--verbose` to get per-depth breakdowns showing at which exploration depth violations start appearing. States in which the definition has no boolean value, because its evaluation fails, count as not satisfying it, and a line below the result says how many there are and why:
 
 ```bash
 tla spec.tla --allow-deadlock --continue \
@@ -214,7 +214,7 @@ tla spec.tla --allow-deadlock --continue \
 tla spec.tla --sweep 'N=2;3;4;5' --count-satisfying Inv --allow-deadlock
 ```
 
-`--json` returns structured data including `properties` array with `depth_breakdown` per property.
+`--json` returns structured data including `properties` array with `depth_breakdown` per property. Of a sweep it is one object, with what a single run prints for each value as its `result`: `{"constant": "N", "runs": [{"value": 2, "result": {"status": "ok", ...}}, ...]}`. A failure before the check starts, such as an unknown option, a spec that does not parse or a cfg that cannot be applied, is `{"status": "error", "error": "<message>"}`, and standard error shows it too, with the hints that belong to it. `--validate`, `--list-invariants`, `--scenario`, and `--present` with `--validate` or an export, print text also with `--json`; the object comes after it when they end in such a failure.
 
 ### The C-3PO Example
 
@@ -260,8 +260,10 @@ The exit status is TLC's for each outcome (12 invariant violation, 13 temporal p
 
 Two flags write a counterexample to disk when a check fails:
 
-- `--trace-json FILE` writes the trace as a JSON array of `{"index", "action", "state"}` entries (`action` is currently always `null`: [#198](https://github.com/fabracht/tla-rs/issues/198)).
-- `--save-counterexample FILE` writes an object with `spec_file`, `invariant`, `violated_invariant_index`, `vars` and a `trace` of `{"action", "state"}` entries.
+- `--trace-json FILE` writes the trace as a JSON array of `{"index", "action", "state"}` entries; `action` is `null` for the initial state. For a liveness violation it writes an object with the `property` and two such arrays, the `prefix`, which ends at the first state of the cycle, and the `cycle`; every `action` in them is `null`.
+- `--save-counterexample FILE` writes an object with `spec_file`, `invariant`, `violated_invariant_index`, `vars` and a `trace` of `{"action", "state"}` entries. The two on the invariant are `null` for a trace that violates none; that of a property has its name as `property`. The trace of a liveness violation goes once around the cycle, back to its first state.
+
+They write the trace that the run reports, also one that ends in a deadlock or an error. With `--continue` that is the first one recorded, of a property before that of an invariant, unless the run ends with another. A run without a trace, and a mode that checks none (`--sweep`, `--scenario`, `--validate`), says on standard error that no file is written.
 
 `--replay FILE` loads a file written by `--save-counterexample` and steps through it in the TUI: `n`/`→`/`↓` next state, `p`/`←`/`↑` previous state, `e` opens the REPL, `f` switches to free exploration from the current state, `q` quits.
 

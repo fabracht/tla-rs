@@ -197,6 +197,7 @@ impl InitSearch<'_> {
                     candidates: BTreeSet::new(),
                     evaluates_conditions,
                     fails: false,
+                    given: 0,
                     expanding: Vec::new(),
                     calls: 0,
                 };
@@ -242,6 +243,10 @@ struct Collector<'v> {
     evaluates_conditions: bool,
     /// Whether an expression that is reached has an error.
     fails: bool,
+    /// How many of the conjunctions around the expression have another conjunct that gives
+    /// `var` a value: a subset relation is then only a condition, and its subsets are not
+    /// listed.
+    given: usize,
     expanding: Vec<Arc<str>>,
     calls: usize,
 }
@@ -399,6 +404,33 @@ impl Collector<'_> {
         matches!(expr, Expr::Var(name) if name == self.var)
     }
 
+    /// Whether a conjunct of `expr` is `x = e` or `x \in S` for the variable.
+    fn is_given_by(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::And(l, r) => self.is_given_by(l) || self.is_given_by(r),
+            Expr::LabeledAction(_, labeled) => self.is_given_by(labeled),
+            Expr::Eq(l, r) => self.is_variable(l) || self.is_variable(r),
+            Expr::In(elem, _) => self.is_variable(elem),
+            _ => false,
+        }
+    }
+
+    /// The candidates of `side` of a conjunction, whose other side is `other`.
+    fn collect_side(
+        &mut self,
+        side: &Expr,
+        other: &Expr,
+        env: &mut Env,
+        defs: &Definitions,
+        reached: bool,
+    ) -> Coverage {
+        let given = usize::from(self.is_given_by(other));
+        self.given += given;
+        let coverage = self.collect(side, env, defs, reached);
+        self.given -= given;
+        coverage
+    }
+
     fn collect_node(
         &mut self,
         expr: &Expr,
@@ -426,10 +458,14 @@ impl Collector<'_> {
                 self.candidates.extend(elements);
                 Coverage::Complete
             }
+            Expr::Subset(part, whole) if self.is_variable(part) && self.given == 0 => {
+                let subsets = Box::new(Expr::Powerset(whole.clone()));
+                self.collect(&Expr::In(part.clone(), subsets), env, defs, reached)
+            }
             Expr::And(l, r) => {
-                let left = self.collect(l, env, defs, reached);
+                let left = self.collect_side(l, r, env, defs, reached);
                 let already_fails = std::mem::take(&mut self.fails);
-                let right = self.collect(r, env, defs, reached);
+                let right = self.collect_side(r, l, env, defs, reached);
                 self.fails = already_fails || (self.fails && self.passes_conjunct(l, env, defs));
                 Coverage::when(left.is_complete() || right.is_complete())
             }
@@ -703,7 +739,7 @@ fn may_assign(
         };
     match expr {
         Expr::Eq(l, r) => is_target(l) || is_target(r),
-        Expr::In(elem, _) => is_target(elem),
+        Expr::In(elem, _) | Expr::Subset(elem, _) => is_target(elem),
         Expr::And(l, r) | Expr::Or(l, r) => recurse(l, visiting) || recurse(r, visiting),
         Expr::LabeledAction(_, labeled) => recurse(labeled, visiting),
         Expr::If(_, then_branch, else_branch) => {

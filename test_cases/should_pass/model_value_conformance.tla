@@ -1,5 +1,5 @@
 ---- MODULE model_value_conformance ----
-EXTENDS Naturals, Integers, Sequences, FiniteSets
+EXTENDS Naturals, Integers, Sequences, FiniteSets, TLC
 
 CONSTANT Node, n1, n2
 

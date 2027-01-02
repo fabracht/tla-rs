@@ -25,6 +25,14 @@ pub(super) struct Enclosing {
     /// The variables and constants they declare before it, and those they see
     /// themselves.
     pub(super) declared: BTreeSet<Arc<str>>,
+    /// The first token of the module nested in them: what they define is written before it.
+    pub(super) until: usize,
+    /// The names that the nested module has from a module that it extends and that mean something
+    /// else around it.
+    pub(super) clashing: BTreeSet<Arc<str>>,
+    /// The parser of the module around it, if the nested module or one around it has such names:
+    /// the text of a definition around it is read there.
+    pub(super) parser: Option<std::rc::Rc<Parser>>,
 }
 
 /// The new value of an `EXCEPT` update that is being parsed.
@@ -37,6 +45,21 @@ pub(super) struct NewValue {
     /// Whether one of those definitions reads it: they can be used in the new value of another
     /// `EXCEPT`, whose `@` is not theirs.
     is_read_in_definition: bool,
+}
+
+fn writes_side_effect(tokens: &[Spanned<Token>]) -> bool {
+    tokens.iter().any(|token| {
+        matches!(
+            token.value,
+            Token::TLCSet | Token::Print | Token::PrintT | Token::Assert
+        )
+    })
+}
+
+fn writes_random_choice(tokens: &[Spanned<Token>]) -> bool {
+    tokens
+        .iter()
+        .any(|token| token.value == Token::RandomElement)
 }
 
 /// Whether a call, a definition or the new value of another `EXCEPT` in `value` reads `name`.
@@ -69,6 +92,13 @@ pub struct Parser {
     /// Whether a module of the specification has a side effect, so that the uses of some
     /// definitions are left as names.
     pub(super) has_side_effect: bool,
+    /// `Nat` and `Int`, if the outermost module uses them as the sets of the standard modules.
+    pub(super) used_standard: Vec<&'static str>,
+    /// Whether a module of the specification makes a random choice.
+    pub(super) chooses_at_random: bool,
+    /// The definitions of the module that are constants and make a random choice through what
+    /// other definitions choose.
+    pub(super) random_constants: BTreeSet<Arc<str>>,
     /// The definitions of the module that are known to be constants.
     pub(super) constant_definitions: BTreeSet<Arc<str>>,
     /// The ones that can be constants, by an instance or a definition not known yet.
@@ -140,6 +170,14 @@ pub struct Parser {
     /// declares or imports. A use of such a symbol resolves to that operator instead of
     /// the built-in one, shadowing it within the module.
     pub(super) user_infix_ops: BTreeSet<Arc<str>>,
+    /// The extended names of each nested module, by its path.
+    pub(super) extended_names: BTreeMap<Arc<str>, super::standard_names::ExtendedNames>,
+    /// The names of standard operators that a module of the text gives another meaning.
+    pub(super) own_standard_names: BTreeSet<Arc<str>>,
+    /// The names of standard operators that the text applies through an instance.
+    pub(super) selected_operators: BTreeSet<Arc<str>>,
+    /// The standard modules that a file takes the place of.
+    pub(super) replaced_modules: BTreeSet<Arc<str>>,
     pub(super) local_definitions: BTreeSet<Arc<str>>,
     pub(super) infix_params: BTreeSet<Arc<str>>,
     /// The constants declared with parameters (`CONSTANT F(_, _)`) and how many
@@ -150,6 +188,8 @@ pub struct Parser {
     /// renamed to `Def` once the module is parsed, where it is not bound.
     pub(super) operator_overrides: super::OperatorOverrides,
     pub(super) theorem_names: std::collections::BTreeSet<Arc<str>>,
+    /// The names of the theorems whose statement did not parse, as `ASSUME ... PROVE` does not.
+    pub(super) unread_theorems: BTreeSet<Arc<str>>,
     /// The name in the module's `MODULE` header, with the path to it when it is
     /// nested in another ([`Spec::nested`]).
     pub(super) module_name: Option<Arc<str>>,
@@ -255,17 +295,72 @@ impl Parser {
         }
     }
 
+    /// Reads the names of standard operators as identifiers where the module gives them a
+    /// meaning of its own, or sees one that is among the `user_infix_ops`.
+    pub(super) fn name_own_operators(&mut self) {
+        self.own_standard_names = super::standard_names::name_own(
+            &mut self.tokens,
+            &self.nested_module_bounds,
+            &self.user_infix_ops,
+            &self.extended_names,
+        );
+        self.used_standard =
+            super::standard_names::used_standard(&self.tokens, &self.nested_module_bounds);
+    }
+
+    /// Leaves out the [`super::standard_text::NativeDefinitions`] of a module named like a standard
+    /// one, which sees the `imported` operators, and extends the part of the standard module that
+    /// has them instead. Returns the standard operators that they use.
+    pub(super) fn leave_native_definitions(
+        &mut self,
+        imported: &BTreeSet<Arc<str>>,
+    ) -> BTreeSet<&'static str> {
+        let Some(module) = self.module_name.clone() else {
+            return BTreeSet::new();
+        };
+        let native = super::standard_text::native_definitions(&module, self, imported);
+        if native.tokens.is_empty() {
+            return BTreeSet::new();
+        }
+        if !native.operators.is_empty() {
+            self.extends
+                .push(crate::stdlib::native_part(&module, &native.operators));
+        }
+        for range in native.tokens.into_iter().rev() {
+            self.tokens.drain(range);
+        }
+        self.written_names.native_symbols = native.own_symbols;
+        self.written_names.native_instances = native.instances;
+        self.has_side_effect = writes_side_effect(&self.tokens);
+        self.chooses_at_random = writes_random_choice(&self.tokens);
+        native.used
+    }
+
+    /// Whether `module` is a standard module that no file takes the place of.
+    pub(super) fn is_standard_module(&self, module: &str) -> bool {
+        crate::stdlib::is_stdlib_module(module) && !self.replaced_modules.contains(module)
+    }
+
+    /// Whether a use of `name` is that of a standard operator.
+    pub(super) fn is_standard_operator(&self, name: &str) -> bool {
+        super::builtin_arity(name).is_some() && !self.own_standard_names.contains(name)
+    }
+
     pub fn new(input: &str) -> Result<Self> {
         let mut lexer = Lexer::new(input);
-        let tokens = lexer.tokenize_spanned()?;
-        let has_side_effect = tokens.iter().any(|token| {
-            matches!(
-                token.value,
-                Token::TLCSet | Token::Print | Token::PrintT | Token::Assert
-            )
-        });
+        let mut tokens = lexer.tokenize_spanned()?;
+        let has_side_effect = writes_side_effect(&tokens);
+        let chooses_at_random = writes_random_choice(&tokens);
+        let selected_operators = super::standard_names::name_qualified(&mut tokens);
         Ok(Self {
+            selected_operators,
+            replaced_modules: BTreeSet::new(),
+            own_standard_names: BTreeSet::new(),
+            used_standard: Vec::new(),
+            extended_names: BTreeMap::new(),
             has_side_effect,
+            chooses_at_random,
+            random_constants: BTreeSet::new(),
             unclosed_module: lexer.unclosed_module().map(ParseError::from),
             first_definition_error: None,
             tokens,
@@ -313,6 +408,7 @@ impl Parser {
             constant_operators: BTreeMap::new(),
             operator_overrides: BTreeMap::new(),
             theorem_names: std::collections::BTreeSet::new(),
+            unread_theorems: BTreeSet::new(),
             module_name: super::module_name(input),
             operator_segments: Vec::new(),
             operator_arities: BTreeMap::new(),
@@ -497,9 +593,9 @@ impl Parser {
 
     /// Skips a theorem or proof up to the next unit. An `ASSUME ... PROVE` in it is
     /// part of the proof, not a module `ASSUME`, and a definition in a `LET` it
-    /// opened, after a proof step's `DEFINE` or right after a step label
-    /// (`<1> P(b) == ...`, also on the label's next line) is local to it, as is an
-    /// `INSTANCE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
+    /// opened, after a proof step's `DEFINE` or a step label
+    /// (`<1> P(b) == ...  R == ...`, also on the label's next lines) is local to it, as is an
+    /// `INSTANCE` or `RECURSIVE` there and a `CONSTANT` or `VARIABLE` declared by an `ASSUME` (`ASSUME NEW CONSTANT c, VARIABLE v PROVE ...`).
     pub(super) fn skip_to_next_definition(&mut self) {
         let mut open_lets = 0usize;
         let mut defining = false;
@@ -508,8 +604,10 @@ impl Parser {
                 .pos
                 .checked_sub(1)
                 .is_some_and(|label| self.is_step_label(label));
+            defining |=
+                after_step && matches!(self.peek(), Token::Ident(_)) && self.at_unit_start();
             let proof_local = ((open_lets > 0 || defining || after_step)
-                && matches!(self.peek(), Token::Ident(_)))
+                && matches!(self.peek(), Token::Ident(_) | Token::Recursive))
                 || (after_step && *self.peek() == Token::Instance)
                 || self.at_instance_body();
             let proof_assume = *self.peek() == Token::Assume && self.assume_has_prove();
@@ -535,10 +633,9 @@ impl Parser {
     }
 
     /// Skips the rest of a definition that did not parse, from the token after its
-    /// name. While a `LET` the failed body opened is open, what starts right of
-    /// `column`, the failed definition's own, belongs to it; a unit at or left of it
-    /// ends the skip even then (a body whose `IN` is missing).
-    pub(super) fn skip_failed_definition(&mut self, column: u32) {
+    /// name. The definitions of a `LET` that has its `IN` belong to it; a `LET` without
+    /// one does not hide the units after it.
+    pub(super) fn skip_failed_definition(&mut self) {
         while !matches!(self.peek(), Token::EqEq | Token::Eof) {
             self.advance();
         }
@@ -546,19 +643,40 @@ impl Parser {
         if *self.peek() == Token::Instance {
             self.advance();
         }
-        let mut open_lets = 0usize;
-        loop {
-            let belongs_to_body =
-                open_lets > 0 && self.column_of(self.current_span().start) > column;
-            if *self.peek() == Token::Eof || (self.at_unit_start() && !belongs_to_body) {
-                return;
-            }
-            match self.advance() {
-                Token::Let => open_lets += 1,
-                Token::Def => open_lets = open_lets.saturating_sub(1),
-                _ => {}
+        while !self.at_unit_start() {
+            match self.end_of_let() {
+                Some(end) => self.pos = end,
+                None => {
+                    self.advance();
+                }
             }
         }
+    }
+
+    /// The position after the `IN` of the `LET` at the current position, when it has one before
+    /// a unit that no `LET` can hold.
+    fn end_of_let(&self) -> Option<usize> {
+        let mut open_lets = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.value {
+                Token::Let => open_lets += 1,
+                Token::Def => open_lets = open_lets.checked_sub(1)?,
+                Token::Eof
+                | Token::Module
+                | Token::Extends
+                | Token::Variables
+                | Token::Constants
+                | Token::Assume
+                | Token::Axiom
+                | Token::Theorem
+                | Token::Lemma => return None,
+                _ => {}
+            }
+            if open_lets == 0 {
+                return (index > self.pos).then_some(index + 1);
+            }
+        }
+        None
     }
 
     /// A separator the top level skips between units.
@@ -718,6 +836,7 @@ impl Parser {
             | Token::Lemma
             | Token::ProofStep
             | Token::By
+            | Token::Take
             | Token::New
             | Token::Prove
             | Token::Qed
