@@ -46,6 +46,8 @@ pub mod tableau;
 pub mod trace_io;
 #[cfg(feature = "wasm")]
 pub mod wasm;
+#[cfg(test)]
+mod work;
 
 pub use diagnostic::{Diagnostic, Severity};
 pub use eval::{
