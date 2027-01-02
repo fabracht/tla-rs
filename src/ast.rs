@@ -936,6 +936,15 @@ pub fn is_let_instance_alias(alias: &str) -> bool {
     alias.contains('@') && !is_old_value_name(alias)
 }
 
+/// The name that a `LET` gives the instance that the parser calls `alias`, and `None` for any
+/// other instance.
+pub(crate) fn let_instance_name(alias: &str) -> Option<&str> {
+    if !is_let_instance_alias(alias) || alias.contains('!') {
+        return None;
+    }
+    alias.split_once('@').map(|(name, _)| name)
+}
+
 const USED_SUFFIX: &str = "$used";
 
 /// The alias by which the definitions of a module reach its named instance
@@ -1471,6 +1480,17 @@ pub fn unparsed_definition<'a>(
 }
 
 impl Spec {
+    /// Makes `name` one that the nested module sees of those around it, as a constant
+    /// ([`Spec::nested`]).
+    pub(crate) fn capture(&mut self, name: Arc<str>) {
+        if let Some(scope) = &mut self.nested
+            && !self.constants.contains(&name)
+        {
+            scope.captured.insert(name.clone());
+            self.constants.push(name);
+        }
+    }
+
     /// The modules that the module's `EXTENDS` names.
     pub fn written_extends(&self) -> impl Iterator<Item = &str> {
         let extends = self.extends.iter().map(AsRef::as_ref);
