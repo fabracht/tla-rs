@@ -368,3 +368,31 @@ fn a_replacement_is_not_taken_for_a_name_that_a_module_declares() {
         assert_run(&name, &files, "Op <- Late Of <- LateOf", HOLDS, "No errors");
     }
 }
+
+/// A replacement can have the name of an operator that is built in where a standard module has it.
+#[test]
+fn a_replacement_named_like_a_standard_operator_is_the_one_of_the_root() {
+    for name in ["Any", "Head", "EmptyBag", "Seq"] {
+        for (kind, declared, instance) in [
+            ("defined", format!("{name} == 3"), "INSTANCE Abstract"),
+            (
+                "declared",
+                format!("CONSTANT {name}"),
+                &*format!("INSTANCE Abstract WITH {name} <- 3"),
+            ),
+        ] {
+            let root = format!(
+                "EXTENDS Base\nVARIABLE x\n{name} == 7\nI == {instance}\n\
+                 Init == x = 0\nNext == x' = x\nInv == I!V = <<7, 3>>"
+            );
+            let uses = format!("EXTENDS Base\n{declared}\nV == <<Op, {name}>>");
+            let files = [
+                ("Spec", root.as_str()),
+                ("Base", "Op == 1"),
+                ("Abstract", uses.as_str()),
+            ];
+            let case = format!("standard_{name}_{kind}");
+            assert_run(&case, &files, &format!("Op <- {name}"), HOLDS, "No errors");
+        }
+    }
+}
