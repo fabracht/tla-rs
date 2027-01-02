@@ -10,8 +10,8 @@
 //! Parts are identified by address, as in [`super::constant_expressions`]: those the run
 //! starts with, which it borrows, and those made for it, which are kept here until it ends.
 //! No other expression can have the address of one, and an expression that is made anew for a
-//! state is not known here. What is made is limited to [`KEPT_NODES`], and the copies of
-//! properties to [`COPIED_NODES`]; beyond them the walker works as it does without this.
+//! state is not known here. What is made is limited to [`KEPT_NODES`], the copies of the bodies of
+//! `\A` and those of properties to [`COPIED_NODES`] each; beyond them the walker works as it does without this.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -29,9 +29,14 @@ use crate::ast::{Expr, Value};
 const KEPT_NODES: usize = 1 << 20;
 
 /// How many more nodes the copies of properties, one for each element they are quantified over,
-/// may have together with what is made from them. They have their own limit so that they leave
-/// the room of `Next` to it.
+/// may have together with what is made from them, and how many those of the bodies of `\A` in an
+/// action. They have their own limits so that they leave the room of `Next` to it.
 const COPIED_NODES: usize = KEPT_NODES / 4;
+
+/// How many parts the elements of the set of a `\A` may have for each node of the copies of its
+/// body. Comparing more of them, to learn that a set is the one the copies are for, costs more
+/// than making the copies again.
+const PARTS_PER_NODE: usize = 4;
 
 /// Where an expression that lives as long as the run comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +45,8 @@ pub(crate) enum Origin {
     Written,
     /// The walker made it from a part of the spec.
     Walked,
+    /// It is a copy of the body of a `\A` in an action for one element, or made from one.
+    Element,
     /// It is a copy of a property for one element, or made from one. There can be thousands, so
     /// the values of its constant expressions are not kept.
     Copied,
@@ -164,6 +171,7 @@ struct Kept {
     /// instance.
     with_instances: HashMap<(usize, Arc<str>), Rc<Definitions>, BuildHasherDefault<AddressHasher>>,
     room: usize,
+    room_for_elements: usize,
     room_for_copies: usize,
 }
 
@@ -186,6 +194,7 @@ impl Expansions {
             made: Vec::new(),
             with_instances: HashMap::default(),
             room: KEPT_NODES,
+            room_for_elements: COPIED_NODES,
             room_for_copies: COPIED_NODES,
         };
         Self {
@@ -260,9 +269,10 @@ pub(crate) fn kept_for_run(expr: Expr, origin: Origin) -> Rc<Expr> {
 /// Keeps `expansion`, of a part that comes from `origin`, until the run ends and makes its
 /// expressions known; whether there was room for it.
 fn keep(expansion: &Expansion, origin: Origin) -> bool {
-    let made = match origin {
-        Origin::Copied => Origin::Copied,
-        Origin::Written | Origin::Walked => Origin::Walked,
+    let made = match (origin, expansion) {
+        (Origin::Copied, _) => Origin::Copied,
+        (Origin::Element, _) | (_, Expansion::Elements(..)) => Origin::Element,
+        (Origin::Written | Origin::Walked, _) => Origin::Walked,
     };
     let expressions: Vec<(&Expr, Origin)> = match expansion {
         Expansion::Body(body) => vec![(body, made)],
@@ -295,8 +305,11 @@ fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made
     let size = match expansion {
         Expansion::Scope(definitions) => definitions.len(),
         Expansion::Elements(elements, _) => {
-            let members = members_with(0, elements.iter(), KEPT_NODES);
-            nodes.len() + members.unwrap_or(KEPT_NODES)
+            let most = nodes.len().saturating_mul(PARTS_PER_NODE);
+            let Some(members) = members_with(0, elements.iter(), most) else {
+                return false;
+            };
+            nodes.len() + members
         }
         Expansion::Body(_) | Expansion::Conjuncts(_) | Expansion::Disjuncts(_) => nodes.len(),
     };
@@ -306,6 +319,7 @@ fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made
         };
         let room = match made {
             Origin::Copied => &mut kept.room_for_copies,
+            Origin::Element => &mut kept.room_for_elements,
             Origin::Written | Origin::Walked => &mut kept.room,
         };
         let Some(left) = room.checked_sub(size + 1) else {
@@ -445,21 +459,45 @@ mod tests {
         assert!(body_of(&part_of(&next, &defs).unwrap(), "x").is_some());
     }
 
+    /// The elements `elements` with a copy of `many` names for each.
+    fn copies(elements: impl IntoIterator<Item = Value>, many: usize) -> Expansion {
+        let elements: BTreeSet<Value> = elements.into_iter().collect();
+        let copy = Expr::TupleLit(vec![Expr::Var("x".into()); many]);
+        let copies = vec![copy; elements.len()];
+        Expansion::Elements(Rc::new(elements), copies.into())
+    }
+
     #[test]
-    fn the_members_of_the_set_of_a_universal_condition_take_room() {
+    fn the_copies_for_a_universal_condition_leave_the_room_of_next_to_it() {
         let (next, defs) = (Expr::Var("Next".into()), Definitions::new());
         let _run = keep_constant_expressions([&next], &defs);
-        let member = Value::set((0..1000).map(Value::Int).collect());
-        let elements = Rc::new(BTreeSet::from([member]));
-        let expand = || {
-            Some(Expansion::Elements(
-                elements,
-                [Expr::Var("x".into())].into(),
-            ))
+        let part = part_of(&next, &defs).unwrap();
+        let Some(Expansion::Elements(_, kept)) =
+            part.expansion(|| Some(copies((0..100).map(Value::Int), 9)))
+        else {
+            panic!("no room");
         };
-        assert!(part_of(&next, &defs).unwrap().expansion(expand).is_some());
-        let room = KEPT.with_borrow(|kept| kept.as_ref().unwrap().room);
-        assert!(room < KEPT_NODES - 1000, "{room}");
+        let of_copy = part_of(&kept[0], &defs).unwrap();
+        assert!(body_of(&of_copy, "x").is_some());
+        let rooms = KEPT.with_borrow(|kept| {
+            let kept = kept.as_ref().unwrap();
+            (kept.room, kept.room_for_elements)
+        });
+        assert_eq!(rooms, (KEPT_NODES, COPIED_NODES - 1101 - 3));
+    }
+
+    #[test]
+    fn copies_for_elements_that_are_long_to_compare_are_not_kept() {
+        let (next, other) = (Expr::Var("Next".into()), Expr::Var("Other".into()));
+        let defs = Definitions::new();
+        let _run = keep_constant_expressions([&next, &other], &defs);
+        let keeps = |expr: &Expr, size: i64| {
+            let member = Value::set((0..size).map(Value::Int).collect());
+            let part = part_of(expr, &defs).unwrap();
+            part.expansion(|| Some(copies([member], 9))).is_some()
+        };
+        assert!(keeps(&next, 39));
+        assert!(!keeps(&other, 40));
     }
 
     #[test]

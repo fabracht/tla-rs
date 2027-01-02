@@ -560,8 +560,7 @@ fn walk_replacement(
 /// Whether the sets are equal, as far as the parts of what is in them tell: a set or a function
 /// that is not listed can be another one for all that is known.
 fn is_surely_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
-    let (is_equal, undecided) = crate::lazy_value::noted_by(|| left == right);
-    is_equal && undecided.is_none()
+    crate::lazy_value::without_noting(|| left == right)
 }
 
 /// `body` for each element of `dom` in place of `var`, as `part`, the universal condition they are
