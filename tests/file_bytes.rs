@@ -78,6 +78,8 @@ fn different_bytes_of_strings_stay_different() {
     assert_eq!(spec(b"\xe8"), Some(0));
     assert_eq!(spec(b"\xe9"), Some(12));
     assert_eq!(spec("é".as_bytes()), Some(0));
+    assert_eq!(spec("\u{f7e9}".as_bytes()), Some(0));
+    assert_eq!(spec("\u{10fee9}".as_bytes()), Some(0));
 }
 
 #[test]

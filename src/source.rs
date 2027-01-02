@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use crate::span::Span;
 
-/// What a byte that is not part of a UTF-8 character is added to for the character it is read as.
-/// These are for private use, so no text has them, no name can, and none is a blank or an operator.
-const PRIVATE_USE: u32 = 0xF700;
+/// What a byte that is not part of a UTF-8 character is added to for the character it is read as:
+/// one for private use, that no name can have and that is no blank or operator.
+const PRIVATE_USE: u32 = 0x0010_FE00;
 
 /// The text of the file at `path`. Each byte that is not part of a UTF-8 character is read as a
-/// character of its own, so a file saved in Latin-1 can be checked, and two strings with
-/// different bytes stay different.
+/// character of its own, so a file saved in Latin-1 can be checked. So is each byte of one of
+/// these characters, and two strings with different bytes stay different.
 pub fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
     std::fs::read(path).map(decode)
 }
@@ -24,18 +24,32 @@ pub fn read_module(path: impl AsRef<Path>) -> std::io::Result<String> {
 }
 
 fn decode(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|error| {
-        error
-            .as_bytes()
-            .utf8_chunks()
-            .flat_map(|chunk| {
-                chunk
-                    .valid()
-                    .chars()
-                    .chain(chunk.invalid().iter().map(|&byte| private(byte)))
-            })
-            .collect()
-    })
+    match String::from_utf8(bytes) {
+        Ok(text) if !text.contains(is_private) => text,
+        Ok(text) => with_private(text.as_bytes()),
+        Err(error) => with_private(error.as_bytes()),
+    }
+}
+
+fn with_private(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            if is_private(character) {
+                let mut written = [0; 4];
+                let bytes = character.encode_utf8(&mut written).bytes();
+                text.extend(bytes.map(private));
+            } else {
+                text.push(character);
+            }
+        }
+        text.extend(chunk.invalid().iter().copied().map(private));
+    }
+    text
+}
+
+fn is_private(character: char) -> bool {
+    (PRIVATE_USE..PRIVATE_USE + 0x100).contains(&u32::from(character))
 }
 
 fn private(byte: u8) -> char {
