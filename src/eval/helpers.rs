@@ -3,7 +3,9 @@ use super::compare::{
     MembersKind, every_part_contained, is_untyped_model, not_a_member_kind, not_in_interval,
     operand, set_contains, set_values_equal, value_contains,
 };
-use super::constant_expressions::{constant_value, in_constant_filter, known_in_filter};
+use super::constant_expressions::{
+    constant_value, in_constant_filter, in_constant_union, known_in_filter,
+};
 use super::core::{eval, with_written_domain, written_domain};
 use super::error::{EvalError, Result};
 use super::global_state::note_enumeration_refused;
@@ -11,6 +13,7 @@ use super::infinite_sets::{
     Listing, apply, elements, function_not_enumerable, in_functions, in_product, is_infinite,
     is_subset, listed, not_a_member_or_undecided, sets_equal,
 };
+use super::union_members::UnionMembers;
 use crate::ast::{AsFunction, Env, Expr, Value};
 use crate::checker::format_value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,15 +347,11 @@ fn in_single_member_union(
             _ => None,
         },
         Expr::SetMap(var, domain, part) => {
-            let bindings = match eval(domain, env, defs) {
-                Ok(Value::Set(bindings)) => Arc::unwrap_or_clone(bindings),
+            let binding = match eval(domain, env, defs) {
+                Ok(Value::Set(bindings)) if bindings.len() == 1 => bindings.first()?.clone(),
                 Ok(_) => return None,
                 Err(error) => return Some(Err(error)),
             };
-            if bindings.len() != 1 {
-                return None;
-            }
-            let binding = bindings.into_iter().next()?;
             let prev = env.insert(var.clone(), binding);
             let membership = in_set_symbolic(val, part, env, defs);
             match prev {
@@ -849,6 +848,11 @@ pub(crate) fn in_set_symbolic(
         }
         Expr::BigUnion(sets) => match in_single_member_union(val, sets, env, defs) {
             Some(membership) => membership,
+            None if UnionMembers::are_held_by_parts(sets) => {
+                in_constant_union(set_expr, val, env, defs, |env| {
+                    operand(UnionMembers::evaluate(set_expr, sets, env, defs))
+                })
+            }
             None => in_evaluated_set(val, set_expr, env, defs),
         },
         Expr::If(cond, then, otherwise) => {
@@ -910,6 +914,7 @@ fn is_tested_in_parts(body: &Expr, env: &Env, defs: &Definitions) -> bool {
         Expr::FnCall(name, _) => defs
             .get(name)
             .is_some_and(|(_, called)| is_structural_set_expr(called)),
+        Expr::BigUnion(sets) => UnionMembers::are_held_by_parts(sets),
         _ => false,
     };
     in_parts || is_symbolic_set_expr(body, env, defs)

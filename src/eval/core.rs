@@ -1795,23 +1795,7 @@ fn big_union_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value>
             .collect::<Result<Vec<_>>>()?,
         Expr::SetMap(var, domain, set) => match eval(domain, env, defs)? {
             Value::Set(elements) => {
-                let prev = env.remove(var);
-                let sets = elements
-                    .iter()
-                    .map(|element| {
-                        env.insert(var.clone(), element.clone());
-                        eval(set, env, defs)
-                    })
-                    .collect::<Result<Vec<_>>>();
-                match prev {
-                    Some(old) => {
-                        env.insert(var.clone(), old);
-                    }
-                    None => {
-                        env.remove(var);
-                    }
-                }
-                sets?
+                with_each_element(var, &elements, env, |env| eval(set, env, defs))?
             }
             domain if is_infinite(&domain) => {
                 let sets = infinite_sets::image(var, domain, set, env, defs);
@@ -1825,6 +1809,32 @@ fn big_union_value(e: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value>
         },
     };
     infinite_sets::union_of(sets)
+}
+
+/// What `evaluate` gives with `var` bound to each of `elements` in turn.
+pub(super) fn with_each_element(
+    var: &Arc<str>,
+    elements: &BTreeSet<Value>,
+    env: &mut Env,
+    mut evaluate: impl FnMut(&mut Env) -> Result<Value>,
+) -> Result<Vec<Value>> {
+    let prev = env.remove(var);
+    let values = elements
+        .iter()
+        .map(|element| {
+            env.insert(var.clone(), element.clone());
+            evaluate(env)
+        })
+        .collect();
+    match prev {
+        Some(old) => {
+            env.insert(var.clone(), old);
+        }
+        None => {
+            env.remove(var);
+        }
+    }
+    values
 }
 
 fn exists_value(
