@@ -119,18 +119,20 @@ fn an_instance_of_a_let_stays_where_no_other_is_seen() {
 /// an error, as another named instance of the module is.
 #[test]
 fn another_instance_of_a_let_is_refused() {
-    let other = ("Other", "CONSTANT c\nValue == <<c, 9>>");
+    let other = ("Other", "CONSTANT c\nValue == <<c, 9>>\nPair == <<9, c>>");
+    let second = ("B", "I == INSTANCE Other WITH c <- 9");
     for (name, in_let) in [
         (
             "LetArity",
             "LET I(z) == INSTANCE Given WITH c <- z IN I(4)!Value",
         ),
         ("LetOther", "LET I == INSTANCE Other WITH c <- 2 IN I!Value"),
+        ("LetSecond", "LET I == INSTANCE Other WITH c <- 2 IN I!Pair"),
     ] {
         let root = format!(
-            "EXTENDS A\nVARIABLE x\nInit == x = {in_let}\nNext == UNCHANGED x\nInv == TRUE"
+            "EXTENDS A, B\nVARIABLE x\nInit == x = {in_let}\nNext == UNCHANGED x\nInv == TRUE"
         );
-        let dir = write_modules(name, &root, &[GIVEN, ONE, other]);
+        let dir = write_modules(name, &root, &[GIVEN, ONE, other, second]);
         let (code, output) = check(&dir, "walker");
         let _ = std::fs::remove_dir_all(&dir);
         assert_ne!(code, Some(0), "{name}\n{output}");

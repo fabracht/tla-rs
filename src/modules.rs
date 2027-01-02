@@ -196,6 +196,9 @@ struct ScopeNames {
     /// The module that writes each name or has it from an unnamed `INSTANCE`, for those that
     /// `EXTENDS` brings.
     origins: BTreeMap<Arc<str>, Arc<str>>,
+    /// The instances that have the name of one of `instances` which came first, and are of another
+    /// module. SANY sees what these show too.
+    later_instances: Vec<InstanceDecl>,
     /// Whether there can be more: a module is not found.
     is_partial: bool,
 }
@@ -250,9 +253,11 @@ impl ScopeNames {
     fn include_definitions(&mut self, other: &ScopeNames) {
         self.is_partial |= other.is_partial;
         self.definitions.extend(other.definitions.iter().cloned());
-        for inst in &other.instances {
-            if !self.instances.iter().any(|own| own.alias == inst.alias) {
-                self.instances.push(inst.clone());
+        for inst in other.instances.iter().chain(&other.later_instances) {
+            match self.instances.iter().find(|own| own.alias == inst.alias) {
+                None => self.instances.push(inst.clone()),
+                Some(own) if own.module_name == inst.module_name => {}
+                Some(_) => self.later_instances.push(inst.clone()),
             }
         }
     }
@@ -879,7 +884,7 @@ impl ModuleRegistry {
     /// same name already, with as many parameters: from a module it extends, from an unnamed
     /// `INSTANCE` before it, or from the modules around it. The first one counts, as in SANY,
     /// also before an instance of a `LET`, whose body then uses the first. One of a `LET` stays where
-    /// it is of another module and nothing uses a name through it that the first one shows too.
+    /// it is of another module and nothing uses a name through it that one of those shows too.
     /// Returns a warning for each, and the error of an instance that is not the same.
     fn keep_first_instances(
         &mut self,
@@ -926,12 +931,13 @@ impl ModuleRegistry {
             };
             if in_let.is_some()
                 && first.module_name != inst.module_name
-                && !self.shows_one_of(
-                    &first.module_name,
-                    uses.get_or_init(|| uses_through_instances(spec, &instances))
-                        .get(alias.as_ref()),
-                    base_path,
-                )
+                && !(before.instances.iter())
+                    .chain(&before.later_instances)
+                    .filter(|seen| seen.alias.as_ref() == Some(&name))
+                    .any(|seen| {
+                        let uses = uses.get_or_init(|| uses_through_instances(spec, &instances));
+                        self.shows_one_of(&seen.module_name, uses.get(alias.as_ref()), base_path)
+                    })
             {
                 kept.push(inst);
                 continue;
@@ -1489,6 +1495,7 @@ impl ModuleRegistry {
                 .cloned()
                 .collect(),
             origins: BTreeMap::new(),
+            later_instances: Vec::new(),
             is_partial: false,
         };
         names.originate_in(module);
