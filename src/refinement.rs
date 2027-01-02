@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value, infix_symbol};
 use crate::eval::{
-    Definitions, EvalError, StateReads, Use, after_step_from, calls_instance, eval, first_used,
+    Definitions, EvalError, StateReads, Use, after_step_from, eval, first_used,
     resolved_abstract_state, resolved_instance_def_names, state_reads,
 };
 use crate::intern::primed_name;
@@ -173,9 +173,6 @@ struct ChangingConstant {
     /// `None` for one with parameters, which has no value to compare.
     given: Option<Expr>,
     reads: StateReads,
-    /// For a replacement that reaches a prime: what is compared when it has no value in a state,
-    /// which makes it an action.
-    otherwise: Option<Vec<ChangingConstant>>,
 }
 
 /// The definitions of a spec that the cfg puts in place of others.
@@ -183,10 +180,15 @@ struct Replacements<'a> {
     spec: &'a Spec,
     defs: &'a Definitions,
     targets: BTreeSet<Arc<str>>,
+    /// Those put in place of the abstract `Next` itself, which is no part of the state.
+    steps: BTreeSet<Arc<str>>,
 }
 
 impl<'a> Replacements<'a> {
-    fn of(spec: &'a Spec, defs: &'a Definitions) -> Self {
+    fn of(spec: &'a Spec, defs: &'a Definitions, next_name: &Arc<str>) -> Self {
+        let steps = (spec.operator_overrides.get(next_name).into_iter().flatten())
+            .map(|replacement| replacement.target.clone())
+            .collect();
         let targets = (spec.operator_overrides.values().flatten())
             .map(|replacement| replacement.target.clone())
             .collect();
@@ -194,19 +196,15 @@ impl<'a> Replacements<'a> {
             spec,
             defs,
             targets,
+            steps,
         }
     }
 
     /// Those of `names` that can change and are no actions, and in place of each action the
     /// replacements that it uses: an action has no value in a state, and what it uses may have one.
-    /// Those that are `compared` already are left out.
-    fn that_change(
-        &self,
-        names: impl IntoIterator<Item = Arc<str>>,
-        compared: &BTreeSet<Arc<str>>,
-    ) -> Vec<ChangingConstant> {
-        let mut pending: Vec<Arc<str>> = names.into_iter().collect();
-        let mut seen = compared.clone();
+    fn that_change(&self, names: &[Arc<str>]) -> Vec<ChangingConstant> {
+        let mut pending = names.to_vec();
+        let mut seen = BTreeSet::new();
         let mut changing = Vec::new();
         while let Some(name) = pending.pop() {
             if !seen.insert(name.clone()) {
@@ -216,25 +214,18 @@ impl<'a> Replacements<'a> {
             let Some(reads) = state_reads(&value, &self.spec.vars, self.defs) else {
                 continue;
             };
-            if reads.next_state && self.is_action(&name) {
+            if self.steps.contains(&name) || reads.next_state && self.is_action(&name) {
                 pending.extend(self.used_by(&name));
             } else {
-                changing.push((name, value, reads));
+                changing.push(ChangingConstant {
+                    given: self.params_of(&name).is_empty().then_some(value),
+                    is_replacement: true,
+                    name,
+                    reads,
+                });
             }
         }
         changing
-            .into_iter()
-            .map(|(name, value, reads)| ChangingConstant {
-                given: self.params_of(&name).is_empty().then_some(value),
-                otherwise: match reads.next_state {
-                    true => Some(self.that_change(self.used_by(&name), &seen)),
-                    false => None,
-                },
-                is_replacement: true,
-                name,
-                reads,
-            })
-            .collect()
     }
 
     fn params_of(&self, name: &Arc<str>) -> &[Arc<str>] {
@@ -248,17 +239,16 @@ impl<'a> Replacements<'a> {
         })
     }
 
-    /// Whether the definition `name`, which reaches a prime, is an action, or another expression
-    /// whose value takes two states. The level of an operator of an instance is not known: one with
-    /// parameters that calls one counts as an action, and any other is evaluated to tell.
+    /// Whether the definition `name`, which reaches a prime, is an action. If not, the prime is in
+    /// a part that its value does not depend on.
     fn is_action(&self, name: &Arc<str>) -> bool {
         let params = self.params_of(name).len();
         let used = match params {
             0 => Expr::Var(name.clone()),
             _ => Expr::FnCall(name.clone(), vec![Expr::Lit(Value::Bool(true)); params]),
         };
-        let level = LevelAnalysis::new(&self.spec.vars, self.defs).levels(&used);
-        level.exact >= Level::Action || params > 0 && calls_instance(&used, self.defs, &[])
+        let level = LevelAnalysis::in_run(&self.spec.vars, self.defs).levels(&used);
+        level.exact >= Level::Action
     }
 }
 
@@ -310,7 +300,6 @@ impl RefinementSpec {
                 is_replacement: false,
                 given: has_value.then_some(expr),
                 reads,
-                otherwise: None,
             })
         };
         let around = state.around.iter();
@@ -319,8 +308,8 @@ impl RefinementSpec {
             .filter_map(|used| state_reads(&used, &spec.vars, defs))
             .flat_map(|reads| reads.variables)
             .collect();
-        let replacements = state.replacements.iter().cloned();
-        let replacements = Replacements::of(spec, defs).that_change(replacements, &BTreeSet::new());
+        let replacements =
+            Replacements::of(spec, defs, &next_name).that_change(&state.replacements);
         let constants = state.constants.iter().map(|name| (name, true));
         let operators = state.operators.iter().map(|name| (name, false));
         let constants = constants
@@ -432,16 +421,12 @@ impl RefinementSpec {
             let place = vars.iter().position(|name| name == var);
             place.is_some_and(|at| current.values.get(at) != successor.values.get(at))
         };
-        let may_change = |constant: &ChangingConstant| {
+        let may_change = |constant: &&ChangingConstant| {
             let reads = &constant.reads;
             reads.search_data || reads.variables.iter().any(has_changed)
         };
         let mut current_env = None;
-        let mut pending: Vec<&ChangingConstant> = self.constants.iter().rev().collect();
-        while let Some(constant) = pending.pop() {
-            if !may_change(constant) {
-                continue;
-            }
+        for constant in self.constants.iter().filter(may_change) {
             let compared = constant.given.as_ref().map(|given| {
                 let current_env =
                     current_env.get_or_insert_with(|| self.state_env(base, vars, current));
@@ -449,15 +434,11 @@ impl RefinementSpec {
                 let after = after_step_from(&env, || eval(given, &mut successor_env, defs))?;
                 crate::eval::values_equal(&before, &after)
             });
-            let error = match (compared, &constant.otherwise) {
-                (Some(Ok(true)), _) => continue,
-                (Some(Ok(false)), _) => return Ok(false),
-                (Some(Err(error)), _) if !constant.reads.next_state => error,
-                (Some(Err(_)), Some(otherwise)) => {
-                    pending.extend(otherwise);
-                    continue;
-                }
-                (Some(Err(_)) | None, _) => self.cannot_tell(constant),
+            let error = match compared {
+                Some(Ok(true)) => continue,
+                Some(Ok(false)) => return Ok(false),
+                Some(Err(error)) if !constant.reads.next_state => error,
+                Some(Err(_)) | None => self.cannot_tell(constant),
             };
             undecided = undecided.or(Some(error));
         }

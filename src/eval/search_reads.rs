@@ -457,10 +457,7 @@ fn uses_outside(
         }
         let found = match &used.instance {
             Some(alias) => instances.operator(alias, &used.name),
-            None => match definition(defs, &used.name) {
-                Some(found) => Some(found.into_owned()),
-                None => instances.definition(&used.name),
-            },
+            None => instances.definition_in_run(defs, &used.name),
         };
         if let Some((params, body)) = found {
             let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
@@ -480,14 +477,26 @@ fn uses_outside(
 /// The definitions of the instances of the run that have parameters, each given arguments
 /// that stand for nothing: an argument is looked into where the call is written.
 #[derive(Default)]
-struct GivenInstances(HashMap<Arc<str>, Definitions>);
+pub(crate) struct GivenInstances(HashMap<Arc<str>, Definitions>);
 
 impl GivenInstances {
     /// The operator `name` of the instance `alias` of the run.
-    fn operator(&mut self, alias: &Arc<str>, name: &Arc<str>) -> Option<Definition> {
+    pub(crate) fn operator(&mut self, alias: &Arc<str>, name: &Arc<str>) -> Option<Definition> {
         let resolved =
             RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias)?.get(name).cloned());
         resolved.or_else(|| self.keyed(alias, &crate::ast::instance_key(alias, name)))
+    }
+
+    /// The definition `name` of `defs`, or of an instance of the run.
+    pub(crate) fn definition_in_run(
+        &mut self,
+        defs: &Definitions,
+        name: &Arc<str>,
+    ) -> Option<Definition> {
+        match definition(defs, name) {
+            Some(found) => Some(found.into_owned()),
+            None => self.definition(name),
+        }
     }
 
     /// The definition that others of its instance name by its [key](crate::ast::instance_key).

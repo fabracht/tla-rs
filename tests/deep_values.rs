@@ -1071,6 +1071,13 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
             HOLDS,
         ),
         (
+            "the_next_itself",
+            "Late == z = 0",
+            "INSTANCE Shared\nNext == x' = x + 1",
+            "Next <- [Shape] Late",
+            HOLDS,
+        ),
+        (
             "action_through_a_value",
             "Inner == z\nLate == Twice * 0\nLateOf(a) == Op = 99 /\\ x' = a",
             "INSTANCE Shared\nNext == Of(1)",
@@ -1096,6 +1103,34 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
             "action_of_an_instance",
             "J == INSTANCE Steps\nLate == J!Step",
             "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "disabled_action_of_an_instance",
+            "J == INSTANCE Steps\nLate == z + 5\nLateOf(a) == J!Off(Op) /\\ x = a",
+            "INSTANCE Shared\nNext == Of(7)",
+            "Op <- Late Of <- LateOf",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "disabled_action_without_parameters",
+            "J == INSTANCE Steps\nLate == J!Off(Twice)\nInner == z",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late Twice <- Inner",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "action_of_an_instance_or_a_value",
+            "J == INSTANCE Steps\nLate == z = 1 \\/ J!Off(1)",
+            "VARIABLE x\nINSTANCE Shared\nNext == Op /\\ x = 9",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_a_given_instance",
+            "J(c) == INSTANCE Given\nLate == z = 1 \\/ J(1)!Via",
+            "VARIABLE x\nINSTANCE Shared\nNext == Op /\\ x = 9",
             "Op <- Late",
             HOLDS,
         ),
@@ -1155,7 +1190,10 @@ fn replaced_in_shape(late: &str, module: &str) -> String {
          ---- MODULE Shape ----\nEXTENDS Naturals\n{module}\n{init}====\n\
          ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op\n====\n\
          ---- MODULE Steps ----\nEXTENDS Naturals\nVARIABLES x, z\n\
-         Step == x' = x + 1 /\\ z = 0\nNext == z + 5"
+         Step == x' = x + 1 /\\ z = 0\nNext == z + 5\n\
+         Off(a) == x = 7 /\\ x' = a\n====\n\
+         ---- MODULE Given ----\nEXTENDS Naturals\nCONSTANT c\nVARIABLE x\n\
+         Off == x = 7 /\\ x' = c\nVia == Off"
     )
 }
 

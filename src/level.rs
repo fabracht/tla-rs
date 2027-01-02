@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{DefinitionMap, Expr};
+use crate::eval::{Definition, GivenInstances};
 
 /// The level of a TLA+ expression: whether its value depends on nothing, on a state,
 /// on a step, or on a whole behavior.
@@ -46,7 +47,7 @@ impl Levels {
 enum Local {
     Value(Levels),
     Operator(Vec<Arc<str>>, Expr),
-    /// A recursive operator inside its own body, which adds the level of its arguments to the rest.
+    /// A recursive operator inside its own body, which adds nothing to the level of the rest.
     InProgress,
 }
 
@@ -54,12 +55,13 @@ enum Local {
 /// is analysed once per combination of argument levels, so the work is linear in the
 /// size of the definitions however often they are called. Only what the module
 /// itself defines is consulted: an operator of an `INSTANCE` (`I!Op`) is taken at
-/// the level of its arguments.
+/// the level of its arguments. [`LevelAnalysis::in_run`] knows more.
 pub struct LevelAnalysis<'a> {
     vars: &'a [Arc<str>],
     defs: &'a DefinitionMap,
     applications: HashMap<(Arc<str>, Vec<Levels>), Levels>,
     in_progress: HashSet<Arc<str>>,
+    instances: Option<GivenInstances>,
 }
 
 impl<'a> LevelAnalysis<'a> {
@@ -69,6 +71,18 @@ impl<'a> LevelAnalysis<'a> {
             defs,
             applications: HashMap::new(),
             in_progress: HashSet::new(),
+            instances: None,
+        }
+    }
+
+    /// The analysis in a run, whose instances are loaded. The `exact` level counts what an operator
+    /// of an instance does, an operator that is given to another by its name, and the arguments of
+    /// a recursive call. SANY refuses some expressions by these and TLC classifies a `PROPERTY`
+    /// without them, so [`LevelAnalysis::new`] leaves them out.
+    pub(crate) fn in_run(vars: &'a [Arc<str>], defs: &'a DefinitionMap) -> Self {
+        LevelAnalysis {
+            instances: Some(GivenInstances::default()),
+            ..Self::new(vars, defs)
         }
     }
 
@@ -217,7 +231,9 @@ impl<'a> LevelAnalysis<'a> {
             Expr::CustomOp(name, l, r) => {
                 self.application(name, &[(**l).clone(), (**r).clone()], locals)
             }
-            Expr::QualifiedCall(_, _, args) => self.all_levels(args, locals),
+            Expr::QualifiedCall(instance, name, args) => {
+                self.instance_application(instance, name, args, locals)
+            }
             Expr::Let(name, binding, body) => self.let_levels(name, binding, body, locals),
         }
     }
@@ -259,9 +275,14 @@ impl<'a> LevelAnalysis<'a> {
         if self.vars.contains(name) {
             return Levels::both(Level::State);
         }
-        let params = self.defs.get(name).map_or(0, |(params, _)| params.len());
-        let arguments = vec![Levels::CONSTANT; params];
-        self.global_application(name, &arguments)
+        let found = self.definition(name);
+        let params = found.as_ref().map_or(0, |(params, _)| params.len());
+        let arguments = match self.instances {
+            Some(_) => vec![Levels::CONSTANT; params],
+            None => Vec::new(),
+        };
+        found
+            .and_then(|found| self.global_application(name, &found, &arguments))
             .unwrap_or(Levels::CONSTANT)
     }
 
@@ -306,9 +327,15 @@ impl<'a> LevelAnalysis<'a> {
             Some((position, Local::Operator(params, _))) if params.len() == args.len() => {
                 self.local_application(position, &arg_levels, locals)
             }
-            Some((_, Local::Value(operator))) => return arguments.max(*operator),
+            Some((_, Local::InProgress)) if self.instances.is_none() => Levels::CONSTANT,
+            Some((_, Local::Value(operator))) if self.instances.is_some() => {
+                return arguments.max(*operator);
+            }
             Some(_) => return arguments,
-            None => match self.global_application(name, &arg_levels) {
+            None => match self
+                .definition(name)
+                .and_then(|found| self.global_application(name, &found, &arg_levels))
+            {
                 Some(body) => body,
                 None => return arguments,
             },
@@ -335,8 +362,54 @@ impl<'a> LevelAnalysis<'a> {
         levels
     }
 
-    fn global_application(&mut self, name: &Arc<str>, arg_levels: &[Levels]) -> Option<Levels> {
-        let (params, body) = self.defs.get(name)?;
+    /// The level of the operator `name` of `instance`, with that of the arguments of the instance.
+    /// An operator that is given by its name has no `args` here.
+    fn instance_application(
+        &mut self,
+        instance: &Expr,
+        name: &Arc<str>,
+        args: &[Expr],
+        locals: &mut Vec<(Arc<str>, Local)>,
+    ) -> Levels {
+        let mut arg_levels: Vec<Levels> =
+            args.iter().map(|arg| self.levels_in(arg, locals)).collect();
+        let arguments = arg_levels
+            .iter()
+            .fold(Levels::CONSTANT, |acc, l| acc.max(*l));
+        let Some(instances) = &mut self.instances else {
+            return arguments;
+        };
+        let (alias, given): (_, &[Expr]) = match instance {
+            Expr::Var(alias) => (alias, &[]),
+            Expr::FnCall(alias, given) => (alias, given),
+            _ => return arguments,
+        };
+        let Some(found) = instances.operator(alias, name) else {
+            return arguments;
+        };
+        if args.is_empty() {
+            arg_levels = vec![Levels::CONSTANT; found.0.len()];
+        }
+        let key = crate::ast::instance_key(alias, name);
+        self.global_application(&key, &found, &arg_levels)
+            .unwrap_or(arguments)
+            .max(self.all_levels(given, locals))
+    }
+
+    fn definition(&mut self, name: &Arc<str>) -> Option<Definition> {
+        match &mut self.instances {
+            Some(instances) => instances.definition_in_run(self.defs, name),
+            None => self.defs.get(name).cloned(),
+        }
+    }
+
+    /// The levels of the operator `name` with the definition `found` applied to `arg_levels`.
+    fn global_application(
+        &mut self,
+        name: &Arc<str>,
+        (params, body): &Definition,
+        arg_levels: &[Levels],
+    ) -> Option<Levels> {
         if params.len() != arg_levels.len() {
             return None;
         }
@@ -345,10 +418,9 @@ impl<'a> LevelAnalysis<'a> {
             return Some(*levels);
         }
         if !self.in_progress.insert(name.clone()) {
-            return None;
+            return self.instances.is_none().then_some(Levels::CONSTANT);
         }
-        let (params, body) = (params.clone(), body.clone());
-        let levels = self.applied_body(&params, &body, arg_levels, &mut Vec::new());
+        let levels = self.applied_body(params, body, arg_levels, &mut Vec::new());
         self.in_progress.remove(name);
         self.applications.insert(key, levels);
         Some(levels)
@@ -380,8 +452,7 @@ mod tests {
 
     const MODULE: &str = "---- MODULE M ----\nEXTENDS Naturals\nVARIABLES x, y\n\
         Inc == x < 2 /\\ x' = x + 1 /\\ y' = y\nChanged(v) == v' # v\nEn(a) == ENABLED a\n\
-        Ap(F(_)) == F(1)\nRECURSIVE Until(_, _)\n\
-        Until(n, a) == IF n = 0 THEN a ELSE Until(n - 1, a /\\ x' = n)\nP == TRUE\n====";
+        Ap(F(_)) == F(1)\nP == TRUE\n====";
 
     fn classify(property: &str) -> Result<Vec<PropertyPart>, String> {
         let module = MODULE.replace("P == TRUE", &format!("P == {property}"));
@@ -411,9 +482,6 @@ mod tests {
             "[]Changed(x)",
             "[](UNCHANGED y)",
             "[]({x' : z \\in {1}} = {x})",
-            "[]Ap(Changed)",
-            "[](LET Same(v) == v' = v IN Ap(Same))",
-            "[]Until(2, TRUE)",
         ] {
             let error = classify(property).unwrap_err();
             assert!(
