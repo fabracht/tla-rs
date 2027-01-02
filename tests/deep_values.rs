@@ -1042,6 +1042,27 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
             "Of <- LateOf",
             HOLDS,
         ),
+        (
+            "action",
+            "Late == x < 2 /\\ x' = x + 1 /\\ z' = 0",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_with_a_parameter",
+            "LateOf(a) == x' = x + a /\\ z = 0",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Of <- LateOf",
+            HOLDS,
+        ),
+        (
+            "used_by_init_only",
+            "Late == z + 5",
+            "INSTANCE Shared\nStart == Op = 5\nNext == FALSE",
+            "Op <- Late",
+            HOLDS,
+        ),
     ] {
         let body = replaced_in_shape(late, module);
         for engine in ENGINES {

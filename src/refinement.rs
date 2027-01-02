@@ -58,8 +58,8 @@ pub struct AbstractState {
     pub constants: Vec<Arc<str>>,
     /// The constants with parameters.
     pub operators: Vec<Arc<str>>,
-    /// The definitions of the spec that the cfg puts in place of one that the module uses. Those
-    /// that a nested module uses are in `around`.
+    /// The definitions of the spec that the cfg puts in place of one that the `Next` of the module
+    /// uses. Those that a nested module uses are in `around`.
     pub replacements: Vec<Arc<str>>,
     /// What a nested module uses of the modules around it: variables, constants, definitions and
     /// operators of instances. The variables that these read are the ones that it sees there.
@@ -75,10 +75,20 @@ pub(crate) fn abstract_predicates(definitions: &Definitions) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// The state of an abstract `module` whose `Init` and `Next` use `used`: the variables it declares,
-/// the constants it declares that are used, the replacements by the cfg that are used, and what is
-/// used around it.
-pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractState {
+/// Those of `predicates`, which can be the `Init` or the `Next`, that can be the `Next`.
+pub(crate) fn abstract_steps(predicates: &[Arc<str>]) -> Vec<Arc<str>> {
+    let steps = predicates.iter().filter(|name| is_next_name(name));
+    steps.cloned().collect()
+}
+
+/// The state of an abstract `module` whose `Init` and `Next` use `used`, and whose `Next` uses
+/// `used_by_next`: the variables it declares, the constants it declares that are used, the
+/// replacements by the cfg that `Next` uses, and what is used around it.
+pub(crate) fn abstract_state(
+    module: &Spec,
+    used: BTreeSet<Use>,
+    used_by_next: &BTreeSet<Use>,
+) -> AbstractState {
     let scope = module.nested.as_ref();
     let is_own = |name: &Arc<str>| scope.is_none_or(|scope| !scope.captured.contains(name));
     let mut constants = Vec::new();
@@ -94,7 +104,7 @@ pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractStat
             continue;
         } else if scope.is_some() {
             around.push(used.expr());
-        } else {
+        } else if used_by_next.contains(&used) {
             replacements.push(used.name);
         }
     }
@@ -145,7 +155,8 @@ fn select_op(
 /// abstract image fixed, so those implicit identity mappings must be compared too.
 /// `constants` are those for which the instance has an expression that can change. One counts in
 /// a step that changes what its expression reads, and so does a definition that the cfg puts in
-/// place of one that the abstract module uses.
+/// place of one that the abstract `Next` uses. One that is an action has no value in a state and is
+/// no part of it.
 pub struct RefinementSpec {
     alias: Arc<str>,
     init_name: Arc<str>,
@@ -228,6 +239,7 @@ impl RefinementSpec {
             .chain((state.replacements.iter()).filter_map(|name| {
                 let has_value = defs.get(name).is_none_or(|(params, _)| params.is_empty());
                 changing(name, Expr::Var(name.clone()), has_value, true)
+                    .filter(|replacement| !replacement.reads.next_state)
             }))
             .collect();
 
@@ -363,7 +375,7 @@ impl RefinementSpec {
         let changed = match constant.is_replacement {
             true => format!(
                 "`{name}`, which the cfg puts in place of a definition that the abstract module \
-                 uses, and which has parameters or is primed, and reads the state"
+                 uses, and which has parameters and reads the state"
             ),
             false => format!(
                 "the constant `{name}` of the abstract module, for which the instance has an \
