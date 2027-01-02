@@ -70,22 +70,28 @@ impl UnionMembers {
         operand(infinite_sets::union_of(sets.collect::<Result<Vec<_>>>()?))
     }
 
-    /// Whether a member has `value`. When none has it and it cannot be compared with the elements
-    /// of one, the `UNION` is built, which another member can make an error or not.
+    /// Whether the `UNION` has `value`.
     pub(super) fn contain(&self, value: &Value) -> Result<bool> {
+        match self.find(value)? {
+            Some(is_member) => Ok(is_member),
+            None => value_contains(&self.built()?, value),
+        }
+    }
+
+    /// Whether a member has `value`, or `None` when none has it and it cannot be compared with the
+    /// elements of one: the other members decide then whether that is an error, which the `UNION`
+    /// has to be built for.
+    pub(super) fn find(&self, value: &Value) -> Result<Option<bool>> {
         let mut is_open = false;
         for set in &self.sets {
             match value_contains(set, value) {
-                Ok(true) => return Ok(true),
+                Ok(true) => return Ok(Some(true)),
                 Ok(false) => {}
                 Err(error) if is_membership_error(&error) => is_open = true,
                 Err(error) => return Err(error),
             }
         }
-        match is_open {
-            true => value_contains(&self.built()?, value),
-            false => Ok(false),
-        }
+        Ok((!is_open).then_some(false))
     }
 }
 

@@ -346,10 +346,12 @@ ASSUME \A n \in Nodes : HasBoth(Edges, n)";
     assert!(started.elapsed().as_secs() < 60, "{text}");
 }
 
-/// Whether a value is in a `UNION` of sets such as `SUBSET S` is found without building them,
-/// which these are too large for, also where they read the state.
+/// Whether a value is in a `UNION` of sets such as `SUBSET S` is found without building them, also
+/// where they read the state. Building those of `subsets`, `constant` and `in_none` takes minutes.
+/// The constant one of `not_comparable` is built, but not for each of the values.
 #[test]
 fn membership_in_a_union_is_tested_in_its_members() {
+    let started = std::time::Instant::now();
     for (name, definitions, exit_code, expected) in [
         (
             "subsets",
@@ -381,11 +383,20 @@ fn membership_in_a_union_is_tested_in_its_members() {
             12,
             "(Inv) violated",
         ),
+        (
+            "not_comparable",
+            r"Big == UNION {[1..6 -> 1..6], [a : 1..3]}
+Inv == \A k \in 1..1000 : <<x + k, 1>> \notin Big",
+            0,
+            "No errors found",
+        ),
     ] {
         let name = format!("union_{name}");
         let cfg = format!("{PLAIN}INVARIANT Inv");
         assert_run(&name, definitions, &cfg, exit_code, expected);
     }
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 60, "{elapsed:?}");
 }
 
 /// A `UNION` tested in its members has the elements and the errors that it has when it is built.

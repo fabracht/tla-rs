@@ -83,10 +83,6 @@ const TRIED_LOOKUPS: u32 = 1 << 10;
 /// have for each time it was evaluated, for what it reads to be worked out.
 const PARTS_PER_EVALUATION: usize = 1 << 5;
 
-/// How many elements the members of a `UNION` can have together for it to be built to test whether
-/// it has a value.
-const MOST_BUILT: usize = 1 << 20;
-
 /// How many bytes of a string count as one member for that limit.
 const MEMBER_BYTES: usize = 16;
 
@@ -999,8 +995,8 @@ fn keep_built(union: &Expr, value: &Value) {
 }
 
 /// Whether `element` is in the `UNION` `union`, of which `evaluate` gives the members. They are
-/// kept for a constant one, which is built once as many of them were tested as it can have
-/// elements, so that it takes at most about twice the work of the better of both ways.
+/// kept for a constant one. It is built, once, when as many of them were tested as it can have
+/// elements, or when a test needs it ([`UnionMembers::find`]).
 pub(super) fn in_constant_union(
     union: &Expr,
     element: &Value,
@@ -1046,9 +1042,9 @@ pub(super) fn in_constant_union(
     };
     let tested = kept.tested.get() + kept.members.sets().len();
     kept.tested.set(tested);
-    let is_worth_building = |size| size <= MOST_BUILT && size <= tested;
-    if !kept.members.size().is_some_and(is_worth_building) {
-        return kept.members.contain(element);
+    let is_worth_building = kept.members.size().is_some_and(|size| size <= tested);
+    if !is_worth_building && let Some(is_member) = kept.members.find(element)? {
+        return Ok(is_member);
     }
     let built = kept.members.built()?;
     keep_built(union, &built);
