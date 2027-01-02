@@ -463,7 +463,7 @@ const SYMBOL_OPERATORS: [&str; 20] = [
     "^^", "|-", "|=", "||", "-|",
 ];
 
-const UNICODE_OPERATORS: [(&str, &str); 35] = [
+const UNICODE_OPERATORS: [(&str, &str); 44] = [
     ("≜", "=="),
     ("⇔", "<=>"),
     ("÷", "\\div"),
@@ -499,6 +499,15 @@ const UNICODE_OPERATORS: [(&str, &str); 35] = [
     ("⪰", "\\succeq"),
     ("●", "\\bullet"),
     ("‥", ".."),
+    ("…", "..."),
+    ("‼", "!!"),
+    ("⁇", "??"),
+    ("≔", ":="),
+    ("⩴", "::="),
+    ("⊣", "-|"),
+    ("⊢", "|-"),
+    ("⊨", "|="),
+    ("‖", "||"),
 ];
 
 /// The name of a nested module and the offset just past its header line, or the

@@ -66,4 +66,14 @@ InvOslash == 7 (/) 2 ++ 1 = 31
 InvOslashAlias == 7 \oslash 2 = 3
 InvOtimes == 4 ++ 2 (\X) 3 = 89
 InvState == x ** x \in {1, 2}
+InvUnicode ==
+    /\ 1 ⊢ 2
+    /\ 2 ⊣ 1
+    /\ 2 ⊨ 2
+    /\ 2 ⩴ 2
+    /\ 2 ≔ 2
+    /\ (2 ‖ 3) = 29
+    /\ (0 ⁇ 3) = 3
+    /\ (2 ‼ 3) = 23
+    /\ (1 … 2) = 1 .. 3
 ====

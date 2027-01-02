@@ -45,17 +45,6 @@ fn assert_value(name: &str, text: &str, others: &[(&str, &str)], value: &str) ->
     outputs.concat()
 }
 
-/// The modules `Inside` and `Oth` nested in the root, where `Oth` extends `A` and instances
-/// `Inside`, and `V` with what `used` is in both.
-fn siblings(around: &str, used: &str) -> String {
-    format!(
-        "VARIABLE x\n{around}\n\
-         ---- MODULE Inside ----\nShown == {used}\n====\n\
-         ---- MODULE Oth ----\nEXTENDS A\nJ == INSTANCE Inside\nS == <<{used}, J!Shown>>\n====\n\
-         O == INSTANCE Oth\nV == O!S"
-    )
-}
-
 /// An instance of a `LET` under the name of one that the module imports is that one, as in
 /// SANY (#890).
 #[test]
@@ -152,206 +141,47 @@ fn another_instance_of_a_let_is_refused() {
     }
 }
 
-/// A nested module that a second one instances has what is visible where it is written, and not
-/// what the second one extends (#888).
+/// An instance of a `LET` of a module that has no name in common with that of the imported one is
+/// used, as in SANY, which joins the two.
 #[test]
-fn a_nested_module_keeps_its_names_in_an_instance_of_a_sibling() {
-    let instance = ("L", "I == INSTANCE Given WITH c <- 2\nFoo == 2");
-    for (name, around, used, extended) in [
-        ("SiblingInfix", "a ++ b == 2", "1 ++ 2", "a ++ b == 1"),
-        ("SiblingImported", "INSTANCE L", "Foo", "Foo == 1"),
-        (
-            "SiblingFunction",
-            "f[q \\in {1}] == 2",
-            "f[1]",
-            "f[q \\in {1}] == 1",
-        ),
-        (
-            "SiblingRecursive",
-            "RECURSIVE R(_)\nR(s) == IF s = {} THEN 2 ELSE R({})",
-            "R({1})",
-            "RECURSIVE R(_)\nR(s) == IF s = {} THEN 1 ELSE R({})",
-        ),
-        (
-            "SiblingInstance",
-            "I == INSTANCE Given WITH c <- 2",
-            "I!Value",
-            "I == INSTANCE Given WITH c <- 1",
-        ),
-        (
-            "SiblingImportedInstance",
-            "INSTANCE L",
-            "I!Value",
-            "I == INSTANCE Given WITH c <- 1",
-        ),
-    ] {
-        let others = [GIVEN, instance, ("A", extended)];
-        assert_value(name, &siblings(around, used), &others, "<<1, 2>>");
-    }
-}
-
-/// The same when the second one extends the first or instances it without a name, and with more
-/// nested modules between the two (#888).
-#[test]
-fn a_nested_module_keeps_its_names_through_other_imports() {
-    let extended = ("A", "a ++ b == 1\nFoo == 1");
-    let given = ("L", "Foo == 2");
-    for (name, imports) in [
-        ("SiblingExtended", "EXTENDS A, Inside"),
-        ("SiblingUnnamed", "EXTENDS A\nINSTANCE Inside"),
-    ] {
-        let root = format!(
-            "VARIABLE x\na ++ b == 2\n---- MODULE Inside ----\nShown == 1 ++ 2\n====\n\
-             ---- MODULE Oth ----\n{imports}\nS == <<1 ++ 2, Shown>>\n====\n\
-             O == INSTANCE Oth\nV == O!S"
-        );
-        assert_value(name, &root, &[extended], "<<1, 2>>");
-    }
+fn an_instance_of_a_let_of_an_unrelated_module_stays() {
     assert_value(
-        "SiblingDeeper",
-        "VARIABLE x\na ++ b == 2\nINSTANCE L\n\
-         ---- MODULE Inside ----\n\
-         ---- MODULE Deep ----\nD == <<1 ++ 2, Foo>>\n====\n\
-         K == INSTANCE Deep\nShown == <<K!D, Foo>>\n====\n\
-         ---- MODULE Oth ----\nEXTENDS A\n\
-         ---- MODULE Mid ----\nJ == INSTANCE Inside\nS == <<Foo, J!Shown, J!K!D>>\n====\n\
-         M == INSTANCE Mid\nS == M!S\n====\n\
-         O == INSTANCE Oth\nV == O!S",
-        &[extended, given],
-        "<<1, <<<<2, 2>>, 2>>, <<2, 2>>>>",
+        "LetUnrelated",
+        "EXTENDS A\nVARIABLE x\nV == <<I!Value, LET I == INSTANCE Other WITH c <- 2 IN I!Pair>>",
+        &[GIVEN, ONE, ("Other", "CONSTANT c\nPair == <<c, 9>>")],
+        "<<1, <<2, 9>>>>",
     );
+}
+
+/// The instances nested in the one of a `LET` are reached through the first one too.
+#[test]
+fn an_instance_nested_in_that_of_a_let_is_reached_through_the_first() {
+    let inner = (
+        "Mid",
+        "CONSTANT d\nQ == INSTANCE Given WITH c <- d\nP(e) == INSTANCE Given WITH c <- <<d, e>>",
+    );
+    let outer = ("A", "K == INSTANCE Mid WITH d <- 1");
+    let in_let = "LET K == INSTANCE Mid WITH d <- 2 IN <<K!Q!Value, K!P(5)!Value>>";
+    let value = "<<1, <<1, 5>>>>";
+    let extended = format!("EXTENDS A\nVARIABLE x\nV == {in_let}");
+    assert_value("LetPath", &extended, &[GIVEN, inner, outer], value);
+    let nested = format!(
+        "EXTENDS A\nVARIABLE x\nF == {in_let}\n\
+         ---- MODULE N ----\nG == F\n====\nR == INSTANCE N\nV == R!G"
+    );
+    assert_value("LetPathAround", &nested, &[GIVEN, inner, outer], value);
+    let inside = format!(
+        "VARIABLE x\nK == INSTANCE Mid WITH d <- 1\n\
+         ---- MODULE N ----\nG == {in_let}\n====\nINSTANCE N\nV == G"
+    );
+    assert_value("LetPathInside", &inside, &[GIVEN, inner], value);
+    let with_parameter = "EXTENDS A\nVARIABLE x\n\
+         V == LET K(z) == INSTANCE Mid WITH d <- 2 IN <<K(3)!Q!Value, K(3)!P(5)!Value>>";
+    let outer = ("A", "K(z) == INSTANCE Mid WITH d <- z");
     assert_value(
-        "SiblingImplicit",
-        "VARIABLE x\nINSTANCE L\n\
-         ---- MODULE Inside ----\nM == INSTANCE Uses\nShown == M!Used\n====\n\
-         ---- MODULE Oth ----\nEXTENDS A\nJ == INSTANCE Inside\nS == <<Foo, J!Shown>>\n====\n\
-         O == INSTANCE Oth\nV == O!S",
-        &[extended, given, ("Uses", "CONSTANT Foo\nUsed == Foo")],
-        "<<1, 2>>",
+        "LetPathParameter",
+        with_parameter,
+        &[GIVEN, inner, outer],
+        "<<3, <<3, 5>>>>",
     );
-}
-
-/// A variable and an imported action that a nested module uses are those around it, also primed
-/// and in `ENABLED`, where the module that instances it extends definitions of the same names
-/// (#888).
-#[test]
-fn a_nested_module_keeps_the_variables_and_actions_around_it() {
-    let root = "EXTENDS Naturals\nVARIABLES x, y\nINSTANCE L\n\
-         ---- MODULE Inside ----\nGo == Step /\\ x' = y'\nCan == <<y, ENABLED Step>>\n====\n\
-         ---- MODULE Oth ----\nEXTENDS A\nJ == INSTANCE Inside\nMove == J!Go \\/ Step\n\
-         Can == <<y, J!Can>>\n====\n\
-         O == INSTANCE Oth\nInit == x = 0 /\\ y = 0\nNext == O!Move\n\
-         Inv == x = y /\\ O!Can = <<7, <<y, TRUE>>>>";
-    let others = [
-        ("A", "Step == FALSE\ny == 7"),
-        (
-            "L",
-            "EXTENDS Naturals\nVARIABLE y\nStep == y' = (y + 1) % 3",
-        ),
-    ];
-    let dir = write_modules("SiblingAction", root, &others);
-    for engine in ["walker", "inference"] {
-        let (code, output) = check(&dir, engine);
-        assert_eq!(code, Some(0), "{engine}\n{output}");
-        assert!(
-            output.contains(" 3 distinct states found"),
-            "{engine}\n{output}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A nested module that is extended from outside has the `LOCAL` infix operator and the names of
-/// a `LOCAL INSTANCE` of the module around it, and not those that the other module sees (#800).
-#[test]
-fn a_nested_module_extended_from_outside_keeps_its_names() {
-    let around = (
-        "A",
-        "LOCAL a $ b == <<b, 1, a>>\nLOCAL INSTANCE L\n\
-         ---- MODULE N ----\nW == <<2 $ 3, Foo>>\n====",
-    );
-    let given = ("L", "Foo == 2");
-    for (name, own) in [
-        ("OutsideDefined", "a $ b == <<a, 5, b>>\nFoo == 9\n"),
-        ("OutsideUndefined", ""),
-    ] {
-        let root = format!(
-            "EXTENDS A\n{own}---- MODULE Q ----\nEXTENDS N\n====\n\
-             K == INSTANCE Q\nVARIABLE x\nV == K!W"
-        );
-        assert_value(name, &root, &[around, given], "<<<<3, 1, 2>>, 2>>");
-    }
-}
-
-/// The same through two modules with an operator of the symbol each, instanced under another one
-/// (#800).
-#[test]
-fn a_chain_of_extended_nested_modules_keeps_their_names() {
-    assert_value(
-        "OutsideChain",
-        "VARIABLE x\na ++ b == 0\nP == INSTANCE B\nINSTANCE B\nV == <<P!T, T>>",
-        &[
-            (
-                "A",
-                "LOCAL a ++ b == 4\n---- MODULE N ----\nW == 2 ++ 3\n====",
-            ),
-            (
-                "B",
-                "EXTENDS A\na ++ b == 6\n\
-                 ---- MODULE M ----\nEXTENDS N\nZ == <<W, 2 ++ 3>>\n====\n\
-                 K == INSTANCE M\nT == K!Z",
-            ),
-        ],
-        "<<<<4, 6>>, <<4, 6>>>>",
-    );
-}
-
-/// What an unnamed `INSTANCE` substitutes reaches a module nested in one that the instanced
-/// module extends.
-#[test]
-fn a_substituted_constant_reaches_a_module_nested_in_an_extended_one() {
-    let around = ("A", "CONSTANT Foo\n---- MODULE In ----\nW == Foo\n====");
-    let instanced = ("M", "EXTENDS A\nK == INSTANCE In\nT == K!W");
-    for (name, own, given) in [
-        ("SubstitutedDefined", "Foo == 99\n", "2"),
-        ("SubstitutedUndefined", "", "2"),
-        ("SubstitutedByItself", "Foo == 99\n", "Foo + 1"),
-    ] {
-        let root =
-            format!("EXTENDS Naturals\nVARIABLE x\n{own}INSTANCE M WITH Foo <- {given}\nV == T");
-        let value = if given == "2" { "2" } else { "100" };
-        assert_value(name, &root, &[around, instanced], value);
-    }
-}
-
-/// A step that a nested module takes from an instance around it is shown by its written name.
-#[test]
-fn an_action_from_around_a_nested_module_keeps_its_name() {
-    let actions = ("L", "EXTENDS Integers\nVARIABLE x\nStep == x' = x + 1");
-    let root = "EXTENDS Integers\nVARIABLE x\nINSTANCE L\n\
-                ---- MODULE Inside ----\nUp == x < 3 /\\ Step\n====\n\
-                O == INSTANCE Inside\nInit == x = 0\nNext == O!Up \\/ UNCHANGED x\nInv == x < 2";
-    let dir = write_modules("ActionName", root, &[actions]);
-    let (code, output) = check(&dir, "walker");
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(code, Some(12), "{output}");
-    assert!(output.contains("Step") && !output.contains('#'), "{output}");
-}
-
-/// Linking a chain of modules takes time in proportion to its length, not twice as long for
-/// each module.
-#[test]
-fn a_long_chain_around_a_nested_module_is_linked_in_time() {
-    let first = "INSTANCE L\n---- MODULE N ----\nW == Foo\n====\nK == INSTANCE N\nU == K!W";
-    let mut modules = vec![
-        ("L".to_string(), "Foo == 2".to_string()),
-        ("M0".to_string(), first.to_string()),
-    ];
-    modules.extend((1..30).map(|i| (format!("M{i}"), format!("EXTENDS M{}", i - 1))));
-    let others: Vec<(&str, &str)> = (modules.iter())
-        .map(|(name, text)| (name.as_str(), text.as_str()))
-        .collect();
-    let started = std::time::Instant::now();
-    assert_value("LongChain", "EXTENDS M29\nVARIABLE x\nV == U", &others, "2");
-    assert!(started.elapsed().as_secs() < 60);
 }

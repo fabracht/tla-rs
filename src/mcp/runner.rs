@@ -18,6 +18,7 @@ use crate::eval::EvalError;
 use crate::liveness::LivenessViolation;
 use crate::parser::{ParseError, parse_expr_about, parse_root};
 use crate::scenario::{ScenarioResult, execute_scenario_with, parse_scenario_for};
+use crate::source::{read_module, read_text};
 
 use super::SCHEMA_VERSION;
 use super::schema::{
@@ -88,7 +89,7 @@ fn prepare_constrained(
 ) -> Result<LoadedSpec, FailedLoad> {
     crate::intern::clear();
     let path = PathBuf::from(spec_path);
-    let contents = fs::read_to_string(&path)
+    let contents = read_module(&path)
         .map_err(|e| StructuredError::io(format!("failed to read {}: {}", spec_path, e)))?;
     let source = Source::new(spec_path.to_string(), contents.clone());
 
@@ -194,7 +195,7 @@ fn configure(
     };
 
     if let Some(cfg) = cfg_path {
-        let cfg_contents = fs::read_to_string(&cfg).map_err(|e| {
+        let cfg_contents = read_text(&cfg).map_err(|e| {
             StructuredError::config(format!("failed to read cfg {}: {}", cfg.display(), e))
         })?;
         let mut cfg_parsed = parse_cfg(&cfg_contents)

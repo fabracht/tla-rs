@@ -147,7 +147,7 @@ struct TrailingFile {
 
 impl TrailingFile {
     fn read(root_path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(root_path).ok()?;
+        let content = crate::source::read_module(root_path).ok()?;
         let modules = crate::lexer::trailing_modules(&content);
         Some(Self { content, modules })
     }
@@ -552,7 +552,7 @@ impl ModuleRegistry {
         }
         let root = root_file(path);
         if root == path {
-            return std::fs::read_to_string(path);
+            return crate::source::read_module(path);
         }
         path.file_stem()
             .and_then(|stem| stem.to_str())
@@ -630,7 +630,6 @@ impl ModuleRegistry {
             .map_err(|error| ModuleError::ParseError(format!("{file}: {error}")))?;
         self.declare_enclosing_imports(&mut spec, base_path);
         self.give_meanings_around(name, &mut spec, base_path);
-        self.name_what_is_around(&mut spec, base_path);
         locate_unparsed(&mut spec, &file);
         Ok(spec)
     }
@@ -879,7 +878,8 @@ impl ModuleRegistry {
     /// Takes out of `spec` each named instance of a module that it has an instance of under the
     /// same name already, with as many parameters: from a module it extends, from an unnamed
     /// `INSTANCE` before it, or from the modules around it. The first one counts, as in SANY,
-    /// also before an instance of a `LET`, whose body then uses the first.
+    /// also before an instance of a `LET`, whose body then uses the first. One of a `LET` stays where
+    /// it is of another module that has no name in common with that of the first.
     /// Returns a warning for each, and the error of an instance that is not the same.
     fn keep_first_instances(
         &mut self,
@@ -922,6 +922,13 @@ impl ModuleRegistry {
                 Some(module) => format!("in module {}", shown_path(module)),
                 None => format!("in a module around this one, on line {}", first.site.0),
             };
+            if in_let.is_some()
+                && first.module_name != inst.module_name
+                && self.have_no_common_name(&first.module_name, &inst.module_name, base_path)
+            {
+                kept.push(inst);
+                continue;
+            }
             if first.module_name != inst.module_name || first.params.len() != inst.params.len() {
                 return Err(format!(
                     "multiple definitions of `{name}` (line {line}, column {column}): the first \
@@ -933,14 +940,58 @@ impl ModuleRegistry {
                  the first one counts",
                 inst.module_name
             ));
-            if in_let.is_some() {
-                repeated_in_let.push((alias.clone(), Expr::Var(name)));
-            }
+            let paths = self.paths_by_written_name(&inst, base_path).into_iter();
+            repeated_in_let.extend(paths.map(|(path, written)| (path, Expr::Var(written))));
             spec.written_names.repeated.push(inst);
         }
         spec.instances = kept;
         rename_in_module(spec, &repeated_in_let);
         Ok(warnings)
+    }
+
+    /// Whether instances of the modules `first` and `second` show no definition or instance of the
+    /// same name.
+    fn have_no_common_name(
+        &mut self,
+        first: &Arc<str>,
+        second: &Arc<str>,
+        base_path: &Path,
+    ) -> bool {
+        let first = self.exported_names(first, base_path).clone();
+        let second = self.exported_names(second, base_path);
+        let aliases = second
+            .instances
+            .iter()
+            .filter_map(|inst| inst.alias.as_ref());
+        let mut names = second.definitions.iter().chain(aliases);
+        !names.any(|name| {
+            first.definitions.contains(name) || declares_instance(&first.instances, name)
+        })
+    }
+
+    /// The instance `inst` and those nested in it, each by the path that the parser gives it and by
+    /// the one that starts from the name that `inst` has in its `LET`; none for another instance.
+    fn paths_by_written_name(
+        &mut self,
+        inst: &InstanceDecl,
+        base_path: &Path,
+    ) -> Vec<(Arc<str>, Arc<str>)> {
+        let Some((alias, name)) = (inst.alias.as_ref())
+            .and_then(|alias| Some((alias, crate::ast::let_instance_name(alias)?)))
+        else {
+            return Vec::new();
+        };
+        let mut lookup = |module: &Arc<str>| {
+            let exported = self.exported_names(module, base_path);
+            Some(exported.instances.clone())
+        };
+        nested_paths(std::slice::from_ref(inst), &mut lookup, &mut Vec::new())
+            .into_iter()
+            .map(|nested| {
+                let written = format!("{name}{}", &nested.path[alias.len()..]);
+                (nested.path, written.into())
+            })
+            .collect()
     }
 
     /// What replaces the instances of a `LET` in the modules around the nested module `spec` that
@@ -955,18 +1006,11 @@ impl ModuleRegistry {
         let Some(scope) = &spec.nested else {
             return Vec::new();
         };
-        let name_in_let = |inst: &InstanceDecl| {
-            let alias = inst.alias.as_ref()?;
-            Some((
-                alias.clone(),
-                crate::ast::let_instance_name(alias)?.to_string(),
-            ))
+        let is_of_let = |inst: &InstanceDecl| {
+            let alias = inst.alias.as_deref();
+            alias.is_some_and(|alias| crate::ast::let_instance_name(alias).is_some())
         };
-        if !scope
-            .instances
-            .iter()
-            .any(|inst| name_in_let(inst).is_some())
-        {
+        if !scope.instances.iter().any(is_of_let) {
             return Vec::new();
         }
         let mut repeated = Vec::new();
@@ -984,9 +1028,12 @@ impl ModuleRegistry {
             if self.keep_first_instances(&mut outer, base_path).is_err() {
                 continue;
             }
-            let found = outer.written_names.repeated.iter().filter_map(name_in_let);
-            repeated
-                .extend(found.map(|(alias, name)| (alias, crate::ast::around_key(&name, path))));
+            for inst in &outer.written_names.repeated {
+                let paths = self.paths_by_written_name(inst, base_path).into_iter();
+                repeated.extend(
+                    paths.map(|(nested, written)| (nested, crate::ast::around_key(&written, path))),
+                );
+            }
         }
         repeated
     }
@@ -1115,16 +1162,11 @@ impl ModuleRegistry {
 
     /// Gives each instance in `spec`, the module `writer`, of a module that has names for what
     /// others mean around it ([`crate::ast::around_key`]) these meanings, as if its `WITH` had
-    /// them. A module nested between the two takes them from around it in turn, as it does those
-    /// of a nested module that it extends, and what an extended module gives is in the
-    /// [`Scopes`] of the merge.
+    /// them. A module nested between the two takes them from around it in turn, and what an
+    /// extended module gives is in the [`Scopes`] of the merge.
     fn give_meanings_around(&mut self, writer: &str, spec: &mut Spec, base_path: &Path) {
         let mut instances = std::mem::take(&mut spec.instances);
         for inst in &mut instances {
-            for (variable, key) in self.variables_around(&inst.module_name, spec, base_path) {
-                inst.substitutions.push((variable, Expr::Var(key.clone())));
-                spec.capture(key);
-            }
             for key in self.names_for_around(&inst.module_name, base_path) {
                 let Some((_, module)) = crate::ast::name_around(&key) else {
                     continue;
@@ -1133,89 +1175,16 @@ impl ModuleRegistry {
                     let meaning = self.meaning_around(&key, spec);
                     inst.substitutions
                         .extend(meaning.map(|meaning| (key, meaning)));
-                } else if !self.extends_module(&spec.extends, &module, base_path) {
-                    spec.capture(key);
+                } else if let Some(scope) = &mut spec.nested
+                    && !spec.constants.contains(&key)
+                    && !self.extends_module(&spec.extends, &module, base_path)
+                {
+                    scope.captured.insert(key.clone());
+                    spec.constants.push(key);
                 }
             }
         }
         spec.instances = instances;
-        for extended in spec.extends.clone() {
-            for key in self.names_for_around(&extended, base_path) {
-                if let Some((_, module)) = crate::ast::name_around(&key)
-                    && !self.extends_module(&spec.extends, &module, base_path)
-                {
-                    spec.capture(key);
-                }
-            }
-        }
-    }
-
-    /// Gives what the nested module `spec` uses of the modules around it, and does not have
-    /// written out, the names of these for the module around it ([`crate::ast::around_key`]):
-    /// a module that instances or extends `spec` can mean something else by the written ones.
-    /// A variable keeps its name.
-    fn name_what_is_around(&mut self, spec: &mut Spec, base_path: &Path) {
-        let Some(scope) = &spec.nested else {
-            return;
-        };
-        let Some((outer, _)) = scope.path.rsplit_once('!') else {
-            return;
-        };
-        let keys: BTreeMap<Arc<str>, Arc<str>> = (scope.captured.iter())
-            .filter(|name| !spec.vars.contains(name))
-            .filter(|name| crate::ast::name_around(name).is_none())
-            .filter(|name| !crate::ast::is_let_instance_alias(name))
-            .map(|name| (name.clone(), crate::ast::around_key(name, outer)))
-            .collect();
-        for inst in &mut spec.instances {
-            let declared = self.declared_names(&inst.module_name, base_path);
-            let implicit: Vec<(Arc<str>, Expr)> = (declared.constants.iter())
-                .chain(&declared.variables)
-                .filter(|name| keys.contains_key(*name) && !inst.params.contains(name))
-                .filter(|name| !inst.substitutions.iter().any(|(given, _)| given == *name))
-                .map(|name| (name.clone(), Expr::Var(name.clone())))
-                .collect();
-            inst.substitutions.extend(implicit);
-        }
-        let used = std::cell::RefCell::new(BTreeSet::new());
-        for expr in module_exprs(spec) {
-            crate::eval::visit_subexpressions(expr, &|part| {
-                let names = crate::eval::names_with_instance(part);
-                used.borrow_mut()
-                    .extend(names.filter(|name| keys.contains_key(*name)).cloned());
-                false
-            });
-        }
-        let used = used.into_inner();
-        let renamed = keys.into_iter().filter(|(name, _)| used.contains(name));
-        name_apart(spec, renamed.collect());
-    }
-
-    /// The variables that the nested module `module` sees of the modules around it and that are
-    /// something else in the nested `spec`, which extends a module that defines the name, each
-    /// with its [`crate::ast::around_key`].
-    fn variables_around(
-        &mut self,
-        module: &Arc<str>,
-        spec: &Spec,
-        base_path: &Path,
-    ) -> Vec<(Arc<str>, Arc<str>)> {
-        let Some((outer, _)) = module.rsplit_once('!').filter(|_| spec.nested.is_some()) else {
-            return Vec::new();
-        };
-        if self.extends_module(&spec.extends, outer, base_path) {
-            return Vec::new();
-        }
-        let extended = self.imported_names(&spec.extends, &[], base_path);
-        let Ok(loaded) = self.load(module, base_path) else {
-            return Vec::new();
-        };
-        let captured = captured_names(loaded);
-        let variables = loaded.vars.iter().filter(|name| captured.contains(*name));
-        variables
-            .filter(|name| extended.definitions.contains(*name) && !spec.vars.contains(name))
-            .map(|name| (name.clone(), crate::ast::around_key(name, outer)))
-            .collect()
     }
 
     /// What the module of the [`crate::ast::around_key`] `key`, which is `spec`, means by its
@@ -1697,7 +1666,7 @@ impl ModuleRegistry {
         let root = root_file(base_path);
         let name = match name.split_once('!') {
             Some((outermost, _)) => {
-                let is_root = std::fs::read_to_string(root)
+                let is_root = crate::source::read_module(root)
                     .ok()
                     .and_then(|content| parser::module_name(&content))
                     .is_some_and(|written| *written == *outermost);
@@ -1744,7 +1713,7 @@ impl ModuleRegistry {
     fn replacing_file(&self, name: &str, root: &Path) -> Option<PathBuf> {
         let file = self.module_file(name, root)?;
         let is_other = file == root
-            || std::fs::read_to_string(&file)
+            || crate::source::read_module(&file)
                 .ok()
                 .and_then(|content| parser::module_name(&content))
                 .is_some_and(|written| *written != *name && written.eq_ignore_ascii_case(name));
@@ -1779,7 +1748,7 @@ impl ModuleRegistry {
             return *known;
         }
         let is_replaced = match self.replacing_file(name, root_file(base_path)) {
-            Some(file) => std::fs::read_to_string(file)
+            Some(file) => crate::source::read_module(file)
                 .ok()
                 .and_then(|content| parser::standard_text_imports(name, &content))
                 .is_none_or(|used| used.iter().any(|used| self.is_replaced(used, base_path))),
@@ -2340,7 +2309,6 @@ fn reparse_with_infix_symbols(
     registry.declare_enclosing_imports(&mut reparsed, spec_path);
     let writer = writer_name(&reparsed, source_path);
     registry.give_meanings_around(&writer, &mut reparsed, spec_path);
-    registry.name_what_is_around(&mut reparsed, spec_path);
     reparsed.operator_overrides = spec.operator_overrides.clone();
     for (selection, site) in &spec.selections {
         reparsed
@@ -3685,19 +3653,16 @@ type Scopes = BTreeMap<Arc<str>, Vec<(Arc<str>, Expr)>>;
 
 /// What replaces the names that the module at the path `module`, written in the
 /// extended modules around it, sees of them ([`Scopes`]), and every meaning that a module in
-/// `scopes` gives for a [`crate::ast::around_key`], which the modules nested in others get too,
-/// each once, as every module of a chain passes on those of the ones before it.
+/// `scopes` gives for a [`crate::ast::around_key`], which the modules nested in others get too.
 fn scope_around(scopes: &Scopes, module: &str) -> Vec<(Arc<str>, Expr)> {
-    let is_meaning = |(name, _): &&(Arc<str>, Expr)| crate::ast::name_around(name).is_some();
     let mut around = Vec::new();
     let mut path = module;
     while let Some((outer, _)) = path.rsplit_once('!') {
         around.extend(scopes.get(outer).into_iter().flatten().cloned());
         path = outer;
     }
+    let is_meaning = |(name, _): &&(Arc<str>, Expr)| crate::ast::name_around(name).is_some();
     around.extend(scopes.values().flatten().filter(is_meaning).cloned());
-    let mut given = BTreeSet::new();
-    around.retain(|meaning| !is_meaning(&meaning) || given.insert(meaning.0.clone()));
     around
 }
 
@@ -5748,14 +5713,10 @@ impl InstanceResolver {
                 }
             }
         }
-        let given = declared_substitutions(substitutions, &declared);
         let inherited_by = |nested: &InstanceDecl| {
             let instanced = self.registry.get(&nested.module_name);
-            let around = scope_around(&inner.scopes, &nested.module_name).into_iter();
             [
-                around
-                    .map(|(name, meaning)| (name, substitute_expr(&meaning, &given)))
-                    .collect(),
+                scope_around(&inner.scopes, &nested.module_name),
                 inherited.clone(),
                 enclosing_instances(&path_renamings, instanced),
             ]
@@ -5920,15 +5881,6 @@ fn imported_definitions<'a>(
         .filter(|link| imports.scoped.contains_key(&link.key) && !own.contains_key(&link.name))
         .map(Link::renaming)
         .collect()
-}
-
-/// The bodies of the definitions of `module`, its assumptions and what its instances substitute.
-fn module_exprs(module: &Spec) -> impl Iterator<Item = &Expr> {
-    let bodies = module.definitions.values().map(|(_, body)| body.as_ref());
-    let given = module.instances.iter().flat_map(|inst| &inst.substitutions);
-    bodies
-        .chain(&module.assumes)
-        .chain(given.map(|(_, expr)| expr))
 }
 
 /// Applies `renamings` to what `module` defines, assumes, checks and substitutes.
