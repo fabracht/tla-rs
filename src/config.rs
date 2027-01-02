@@ -1020,7 +1020,7 @@ pub fn override_operators(
             .retain(|module| crate::parser::replacement_in(scoped, module).is_none());
         scoped.push(replacement);
     }
-    let copied_targets = separate_targets(&spec, &mut view, &mut overrides);
+    let copied_targets = separate_targets(&spec, source, &view, &mut overrides);
     let has_scoped = overrides
         .values()
         .flatten()
@@ -1107,25 +1107,42 @@ fn show_replacements(overridden: &mut Spec) {
     }
 }
 
-/// Points each of `overrides` whose uses are in a module that sees another
-/// definition of the target's name at a copy of the target, which is the one the
-/// root sees: the module would take the name for the definition it sees. In a
-/// specification with a side effect every target without parameters is copied: TLC
-/// walks it as it is written where it replaces another, and uses its value elsewhere.
+/// Where `text` has `word` and not as a part of a longer one.
+fn uses_of_word(text: &str, word: &str) -> impl Iterator<Item = usize> {
+    let is_in_word = |next: Option<char>| next.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    text.match_indices(word)
+        .filter(move |(at, found)| {
+            !is_in_word(text[..*at].chars().next_back())
+                && !is_in_word(text[at + found.len()..].chars().next())
+        })
+        .map(|(at, _)| at)
+}
+
+/// Points each of `overrides` at a copy of its target, which is the one the root sees, when the
+/// target's name is written anywhere but in its definition: where the replaced one is used, the
+/// name can be that of another definition, a constant, a variable, a parameter or a bound name.
+/// In a specification with a side effect every target without parameters is copied: TLC walks it
+/// as it is written where it replaces another, and uses its value elsewhere.
 /// Returns the targets to copy.
 fn separate_targets(
     spec: &Spec,
-    view: &mut ModuleView,
+    source: &str,
+    view: &ModuleView,
     overrides: &mut crate::parser::OperatorOverrides,
 ) -> BTreeSet<Arc<str>> {
+    let texts = view.texts();
     let mut copied = BTreeSet::new();
     for replaced in overrides.values_mut().flatten() {
         let target = replaced.target.clone();
         let is_walked = spec.has_side_effect()
             && (spec.definitions.get(&target)).is_some_and(|(params, _)| params.is_empty());
-        if is_walked
-            || spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target)
-        {
+        let is_repeated = || {
+            texts.as_ref().is_none_or(|texts| {
+                let texts = std::iter::once(source).chain(texts.iter().map(String::as_str));
+                texts.flat_map(|text| uses_of_word(text, &target)).count() > 1
+            })
+        };
+        if is_walked || spec.definitions.contains_key(&target) && is_repeated() {
             replaced.target = target_copy_name(&target);
             copied.insert(target);
         }
@@ -1486,19 +1503,13 @@ impl<'a> ModuleView<'a> {
         false
     }
 
-    /// Whether one of `modules` sees a definition of `name` other than the one the
-    /// root module sees.
-    fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
-        let home = self.root_home(name);
+    /// The texts of the modules of the spec but the root, or `None` when one cannot be read.
+    fn texts(&self) -> Option<Vec<String>> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(loaded) = &mut self.modules {
-            return modules
-                .iter()
-                .filter(|module| self.root_name.as_ref() != Some(module))
-                .filter_map(|module| loaded.home_seen_by(module, name))
-                .any(|seen| Some(seen) != home);
+        if let Some(modules) = &self.modules {
+            return modules.texts();
         }
-        false
+        Some(Vec::new())
     }
 
     /// The definitions of `name` that `module` reaches, nearest first, per
