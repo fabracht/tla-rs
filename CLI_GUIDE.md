@@ -214,7 +214,7 @@ tla spec.tla --allow-deadlock --continue \
 tla spec.tla --sweep 'N=2;3;4;5' --count-satisfying Inv --allow-deadlock
 ```
 
-`--json` returns structured data including `properties` array with `depth_breakdown` per property. A failure before the check starts, such as an unknown option, a spec that does not parse or a cfg that cannot be applied, is `{"status": "error", "error": "<message>"}`, and standard error shows it too, with the hints that belong to it. `--validate`, `--list-invariants`, `--scenario`, `--sweep`, and `--present` with `--validate` or an export, print text also with `--json`; the object comes after it when they end in such a failure. A sweep whose values each fail shows that in its table only.
+`--json` returns structured data including `properties` array with `depth_breakdown` per property. Of a sweep it is one object, with what a single run prints for each value as its `result`: `{"constant": "N", "runs": [{"value": 2, "result": {"status": "ok", ...}}, ...]}`. A failure before the check starts, such as an unknown option, a spec that does not parse or a cfg that cannot be applied, is `{"status": "error", "error": "<message>"}`, and standard error shows it too, with the hints that belong to it. `--validate`, `--list-invariants`, `--scenario`, and `--present` with `--validate` or an export, print text also with `--json`; the object comes after it when they end in such a failure.
 
 ### The C-3PO Example
 

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STANDARD: [(&str, &str); 6] = [
     (
@@ -56,12 +57,17 @@ const USES_ALL: &str = "Cardinality({1, 2}) = 2 /\\ Len(<<1>>) = 1 /\\ 2 - 3 = -
 
 const EXTENDS_ALL: &str = "EXTENDS Integers, Sequences, TLC, FiniteSets, Bags";
 
+static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
 struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str, files: &[(&str, String)]) -> Self {
         let process = std::process::id();
-        let dir = std::env::temp_dir().join(format!("tla_standard_module_files_{process}_{name}"));
+        let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "tla_standard_module_files_{process}_{number}_{name}"
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (file, text) in files {
