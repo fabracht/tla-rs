@@ -166,6 +166,8 @@ pub(crate) fn with_instance_definitions(
     alias: &str,
     instance_defs: &Definitions,
 ) -> Definitions {
+    #[cfg(test)]
+    crate::work::count(crate::work::Work::Scope);
     let prefix = crate::ast::instance_key(alias, "");
     let mut merged = defs.clone();
     for (name, def) in instance_defs

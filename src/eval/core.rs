@@ -75,6 +75,8 @@ pub(crate) fn operator_call(operator: &Expr, args: Vec<Expr>) -> Option<Expr> {
 /// The value of `expr`. A comparison of two sets or functions that their parts did
 /// not decide, wherever the evaluation made it, is an error here.
 pub fn eval(expr: &Expr, env: &mut Env, defs: &Definitions) -> Result<Value> {
+    #[cfg(test)]
+    crate::work::count(crate::work::Work::Evaluation);
     match expr {
         Expr::Lit(value) => return Ok(value.clone()),
         Expr::Var(name) => {
