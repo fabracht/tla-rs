@@ -385,6 +385,23 @@ fn members_that_are(listed: Arc<BTreeSet<Value>>, set: &Value, kept: bool) -> Re
     Ok(set_facts::subset(&listed, result))
 }
 
+/// An error when one of the `sets` of a `UNION` is no set.
+pub(crate) fn all_sets(sets: &[Value]) -> Result<()> {
+    match sets.iter().find(|set| !is_set(set)) {
+        Some(other) => Err(not_a_union_element(other.clone())),
+        None => Ok(()),
+    }
+}
+
+fn not_a_union_element(value: Value) -> EvalError {
+    EvalError::TypeMismatch {
+        expected: "Set",
+        got: value,
+        context: Some("UNION element"),
+        span: None,
+    }
+}
+
 /// The union of the sets `sets`, in order.
 pub(crate) fn union_of(sets: impl IntoIterator<Item = Value>) -> Result<Value> {
     let mut listed = BTreeSet::new();
@@ -393,14 +410,7 @@ pub(crate) fn union_of(sets: impl IntoIterator<Item = Value>) -> Result<Value> {
         match set {
             Value::Set(elements) => listed.extend(Arc::unwrap_or_clone(elements)),
             set if is_infinite(&set) => infinite.push(set),
-            other => {
-                return Err(EvalError::TypeMismatch {
-                    expected: "Set",
-                    got: other,
-                    context: Some("UNION element"),
-                    span: None,
-                });
-            }
+            other => return Err(not_a_union_element(other)),
         }
     }
     infinite.into_iter().try_fold(Value::set(listed), union)
@@ -442,17 +452,62 @@ fn tuples(sets: &[BTreeSet<Value>]) -> BTreeSet<Value> {
     prefixes.into_iter().map(Value::tuple).collect()
 }
 
+/// [`records`], [`functions`] and [`subsets`] held by their parts, which are evaluated, however few
+/// elements the set has. [`built`] gives the set that those give.
+pub(crate) fn records_by_parts(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
+    if let Some((_, other)) = fields.iter().find(|(_, set)| !is_set(set)) {
+        return Err(EvalError::type_mismatch("Set", other.clone()));
+    }
+    Ok(match fields.iter().any(|(_, set)| is_empty(set)) {
+        true => Value::set(BTreeSet::new()),
+        false => LazySet::Records(fields.into_iter().collect()).into_value(),
+    })
+}
+
+pub(crate) fn functions_by_parts(domain: Value, codomain: Value) -> Result<Value> {
+    sets_or_error(&domain, &codomain)?;
+    if is_empty(&domain) {
+        return Ok(Value::set([Value::tuple(Vec::new())].into()));
+    }
+    Ok(match is_empty(&codomain) && has_an_element(&domain) {
+        true => Value::set(BTreeSet::new()),
+        false => LazySet::Functions(domain, codomain).into_value(),
+    })
+}
+
+pub(crate) fn subsets_by_parts(set: Value) -> Result<Value> {
+    match is_set(&set) {
+        true => Ok(LazySet::Subsets(set).into_value()),
+        false => Err(EvalError::type_mismatch("Set", set)),
+    }
+}
+
+/// `set` as its expression gives it, where it or a part of it is held by its parts.
+pub(crate) fn built(set: &Value) -> Result<Value> {
+    let Value::LazySet(lazy) = set else {
+        return Ok(set.clone());
+    };
+    one_level(|| match lazy.as_ref() {
+        LazySet::Functions(domain, codomain) => functions(domain.clone(), built(codomain)?),
+        LazySet::Subsets(whole) => subsets(built(whole)?),
+        LazySet::Records(fields) => {
+            let fields = fields
+                .iter()
+                .map(|(name, set)| Ok((name.clone(), built(set)?)));
+            records(fields.collect::<Result<Vec<_>>>()?)
+        }
+        _ => Ok(set.clone()),
+    })
+}
+
 /// `[name : set, ...]`.
 pub(crate) fn records(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
     if let Some((_, other)) = fields.iter().find(|(_, set)| !is_set(set)) {
         return Err(EvalError::type_mismatch("Set", other.clone()));
     }
     let any = |test: fn(&Value) -> bool| fields.iter().any(|(_, set)| test(set));
-    if any(is_empty) {
-        return Ok(Value::set(BTreeSet::new()));
-    }
-    if any(is_infinite) {
-        return Ok(LazySet::Records(fields.into_iter().collect()).into_value());
+    if any(is_empty) || any(is_infinite) {
+        return records_by_parts(fields);
     }
     let listed = fields
         .into_iter()
@@ -465,21 +520,16 @@ pub(crate) fn records(fields: Vec<(Arc<str>, Value)>) -> Result<Value> {
 /// `[domain -> codomain]`: listed when both sets are and there are at most
 /// [`MAX_LISTED_FUNCTIONS`] functions, and when one of them being empty decides it.
 pub(crate) fn functions(domain: Value, codomain: Value) -> Result<Value> {
-    sets_or_error(&domain, &codomain)?;
-    if is_empty(&domain) {
-        return Ok(Value::set([Value::tuple(Vec::new())].into()));
-    }
-    if is_empty(&codomain) && has_an_element(&domain) {
-        return Ok(Value::set(BTreeSet::new()));
-    }
     match (domain, codomain) {
         (Value::Set(domain), Value::Set(codomain))
-            if function_count(domain.len(), codomain.len())
-                .is_some_and(|count| count <= MAX_LISTED_FUNCTIONS) =>
+            if !domain.is_empty()
+                && !codomain.is_empty()
+                && function_count(domain.len(), codomain.len())
+                    .is_some_and(|count| count <= MAX_LISTED_FUNCTIONS) =>
         {
             Ok(Value::set(maps(domain.as_ref(), codomain.as_ref())))
         }
-        (domain, codomain) => Ok(LazySet::Functions(domain, codomain).into_value()),
+        (domain, codomain) => functions_by_parts(domain, codomain),
     }
 }
 

@@ -419,6 +419,25 @@ Inv == <<1, 0>> \in Pairs /\ Cardinality(Pairs) = 6 /\ <<1, 2>> \notin Pairs",
             "Attempted to check equality of the set",
         ),
         (
+            "error_in_a_codomain",
+            r"Inv == <<1>> \in UNION {[1..n -> 1..(6 \div (n - 2 + x - x))] : n \in 1..3}",
+            75,
+            "ivision by zero",
+        ),
+        (
+            "error_in_a_field",
+            r"Inv == [a |-> 1] \in UNION {[a : 1..2], [a : 1..2, b : 1..(1 \div (x - x))]}",
+            75,
+            "ivision by zero",
+        ),
+        (
+            "effect_in_a_codomain",
+            r"Count(n) == IF TLCSet(1, TLCGet(1) + n) THEN 1..2 ELSE {}
+Inv == TLCSet(1, x - x) /\ <<1>> \in UNION {[1..n -> Count(n)] : n \in 1..3} /\ TLCGet(1) = 6",
+            0,
+            "No errors found",
+        ),
+        (
             "error_in_another_member",
             r"Inv == {1} \in UNION {SUBSET (1..(6 \div n)) : n \in 0..x + 1}",
             75,

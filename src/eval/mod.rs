@@ -24,6 +24,7 @@ mod search_reads;
 mod set_facts;
 mod shape;
 mod state;
+mod union_members;
 mod user_notes;
 mod walk;
 

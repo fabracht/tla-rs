@@ -49,6 +49,7 @@ use super::error::Result;
 use super::expansions::{Expansions, Origin, forget_expansions};
 use super::global_state::{RESOLVED_INSTANCES, with_state_vars_in_scope};
 use super::recursive::KeptFunction;
+use super::union_members::UnionMembers;
 use crate::ast::{CommunityOperator, Env, Expr, OLD_VALUE, TlcExtOperator, Value};
 use crate::lazy_value::is_undecided_noted;
 
@@ -82,6 +83,10 @@ const TRIED_LOOKUPS: u32 = 1 << 10;
 /// have for each time it was evaluated, for what it reads to be worked out.
 const PARTS_PER_EVALUATION: usize = 1 << 5;
 
+/// How many elements the members of a `UNION` can have together for it to be built to test whether
+/// it has a value.
+const MOST_BUILT: usize = 1 << 20;
+
 /// How many bytes of a string count as one member for that limit.
 const MEMBER_BYTES: usize = 16;
 
@@ -92,6 +97,14 @@ const REFUSED: usize = 4;
 enum Known {
     Value(Value),
     Function(Rc<KeptFunction>),
+    Union(Rc<KeptUnion>),
+}
+
+/// A constant `UNION` that is not built: its members, and how many of them were tested for a
+/// value so far.
+struct KeptUnion {
+    members: UnionMembers,
+    tested: Cell<usize>,
 }
 
 /// What evaluating an expression reads: names, which the environment may bind,
@@ -722,6 +735,7 @@ impl Run {
         match known {
             Some(Known::Value(value)) => self.release(std::iter::once(value)),
             Some(Known::Function(_)) => self.made_members -= KEPT_POINTS,
+            Some(Known::Union(union)) => self.release(union.members.sets().iter()),
             None => {}
         }
     }
@@ -769,6 +783,7 @@ impl Run {
                     self.made_members += if has_room { KEPT_POINTS } else { 0 };
                     has_room
                 }
+                Known::Union(union) => self.hold_within_limit(union.members.sets().iter()),
             };
             if !has_room {
                 self.leave(expr, index);
@@ -879,12 +894,13 @@ pub(super) fn constant_value(
     evaluate: impl FnOnce(&mut Env) -> Result<Value>,
 ) -> Result<Value> {
     let found = match lookup(expr, env, defs) {
-        Lookup::Known(Known::Function(_))
-            if matches!(expr, Expr::SetFilter(..) | Expr::BigUnion(_)) =>
-        {
-            Lookup::Keep {
-                changes: changes_of(expr),
-            }
+        Lookup::Known(Known::Function(_)) if matches!(expr, Expr::SetFilter(..)) => Lookup::Keep {
+            changes: changes_of(expr),
+        },
+        Lookup::Known(Known::Union(union)) => {
+            let value = union.members.built()?;
+            keep_built(expr, &value);
+            return Ok(value);
         }
         found => found,
     };
@@ -933,11 +949,11 @@ pub(super) fn known_in_filter(
     }
 }
 
-/// Whether `element` is in the filter or `UNION` `set`, of which `holds` tests that one
-/// element. The answers for a constant set are kept as the values of a function are, so
-/// that it is tested once for each element it is asked for, and not built.
-pub(super) fn in_constant_set(
-    set: &Expr,
+/// Whether `element` is in the set `filter`, of which `holds` tests that one element.
+/// The answers for a constant filter are kept as the values of a function are, so that
+/// its predicate is evaluated once for each element it is asked for, and at no other.
+pub(super) fn in_constant_filter(
+    filter: &Expr,
     element: &Value,
     env: &mut Env,
     defs: &Definitions,
@@ -946,20 +962,22 @@ pub(super) fn in_constant_set(
     if mismatch_is_false() {
         return holds(env);
     }
-    let answers = match lookup(set, env, defs) {
-        Lookup::Known(Known::Value(built)) => return value_contains(&built, element),
+    let answers = match lookup(filter, env, defs) {
+        Lookup::Known(Known::Value(set)) => return value_contains(&set, element),
         Lookup::Known(Known::Function(answers)) => answers,
         Lookup::Keep { changes } => {
             let answers = Rc::<KeptFunction>::default();
             keep(
-                set,
+                filter,
                 Known::Function(answers.clone()),
                 changes,
                 kept_so_far(),
             );
             answers
         }
-        Lookup::KeepRecent { .. } | Lookup::Evaluate => return holds(env),
+        Lookup::Known(Known::Union(_)) | Lookup::KeepRecent { .. } | Lookup::Evaluate => {
+            return holds(env);
+        }
     };
     if let Some(Value::Bool(answer)) = answers.known_at(element) {
         return Ok(answer);
@@ -970,6 +988,71 @@ pub(super) fn in_constant_set(
         answers.keep_at(element, &Value::Bool(answer));
     }
     Ok(answer)
+}
+
+/// Keeps `value` for the `UNION` `union`, of which the members were kept.
+fn keep_built(union: &Expr, value: &Value) {
+    if !mismatch_is_false() && !is_undecided_noted() {
+        let value = Known::Value(value.clone());
+        keep(union, value, changes_of(union), kept_so_far());
+    }
+}
+
+/// Whether `element` is in the `UNION` `union`, of which `evaluate` gives the members. They are
+/// kept for a constant one, which is built once as many of them were tested as it can have
+/// elements, so that it takes at most about twice the work of the better of both ways.
+pub(super) fn in_constant_union(
+    union: &Expr,
+    element: &Value,
+    env: &mut Env,
+    defs: &Definitions,
+    evaluate: impl FnOnce(&mut Env) -> Result<UnionMembers>,
+) -> Result<bool> {
+    if mismatch_is_false() {
+        return evaluate(env)?.contain(element);
+    }
+    let kept = match lookup(union, env, defs) {
+        Lookup::Known(Known::Value(built)) => return value_contains(&built, element),
+        Lookup::Known(Known::Union(kept)) => kept,
+        Lookup::Keep { changes } => {
+            let kept_before = kept_so_far();
+            let members = evaluate(env)?;
+            if is_undecided_noted() {
+                return members.contain(element);
+            }
+            let kept = Rc::new(KeptUnion {
+                members,
+                tested: Cell::new(0),
+            });
+            keep(union, Known::Union(kept.clone()), changes, kept_before);
+            kept
+        }
+        Lookup::KeepRecent { index, place } => {
+            let members = evaluate(env)?;
+            if is_undecided_noted() || members.size().is_none_or(|size| size > RECENT_MEMBERS) {
+                return members.contain(element);
+            }
+            let built = members.built()?;
+            RUN.with(|run| {
+                if let Some(run) = run.borrow_mut().as_mut() {
+                    run.keep_recent(index, place, &built, env);
+                }
+            });
+            return value_contains(&built, element);
+        }
+        Lookup::Known(Known::Function(_)) | Lookup::Evaluate => {
+            return evaluate(env)?.contain(element);
+        }
+    };
+    let tested = kept.tested.get() + kept.members.sets().len();
+    kept.tested.set(tested);
+    let is_worth_building = |size| size <= MOST_BUILT && size <= tested;
+    if !kept.members.size().is_some_and(is_worth_building) {
+        return kept.members.contain(element);
+    }
+    let built = kept.members.built()?;
+    keep_built(union, &built);
+    value_contains(&built, element)
 }
 
 /// `apply` run with what is kept of the function the definition `expr` stands for:

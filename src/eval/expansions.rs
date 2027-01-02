@@ -24,13 +24,14 @@ use super::ast_utils::{expr_references, visit_subexpressions};
 use super::constant_expressions::{AddressHasher, address, know_expressions, members_with};
 use crate::ast::{Expr, Value};
 
-/// How many nodes the expressions made for a run may have together, a definition in a scope and
-/// a member of the set of a `\A` counted as one.
+/// How many nodes the expressions made for a run may have together, a definition in a scope
+/// counted as one.
 const KEPT_NODES: usize = 1 << 20;
 
 /// How many more nodes the copies of properties, one for each element they are quantified over,
 /// may have together with what is made from them, and how many those of the bodies of `\A` in an
-/// action. They have their own limits so that they leave the room of `Next` to it.
+/// action, each member of its set counted as one. They have their own limits so that they leave
+/// the room of `Next` to it.
 const COPIED_NODES: usize = KEPT_NODES / 4;
 
 /// How many parts the elements of the set of a `\A` may have for each node of the copies of its
