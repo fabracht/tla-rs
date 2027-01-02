@@ -988,6 +988,215 @@ fn a_nested_abstract_module_uses_what_a_replacement_reads() {
     }
 }
 
+/// A definition of the spec that the cfg puts in place of one that the abstract module uses can
+/// change in a step, which is then not a stuttering one (#923).
+#[test]
+fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
+    for (name, late, module, cfg, expected) in [
+        (
+            "shared",
+            "Late == z + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "own",
+            "Late == z + 5",
+            "Own == 1\nNext == Own = 99",
+            "Own <- [Shape] Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "through_an_instance",
+            "Late == z + 5",
+            "J == INSTANCE Shared\nNext == J!Twice = 99",
+            "Op <- [Shared] Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "kept",
+            "Late == x + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "same_value",
+            "Late == z \\div 2",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "not_used",
+            "Late == z + 5",
+            "INSTANCE Shared\nNext == FALSE",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "parameter_kept",
+            "LateOf(a) == a + x",
+            "INSTANCE Shared\nNext == Of(1) = 99",
+            "Of <- LateOf",
+            HOLDS,
+        ),
+        (
+            "with_a_prime_it_does_not_use",
+            "Late == LET next == z' IN z + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "used_by_an_action",
+            "Late == z + 5\nLateOf(a) == Op = 99 /\\ x' = a",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Op <- Late Of <- LateOf",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "action",
+            "Late == x < 2 /\\ x' = x + 1 /\\ z' = 0",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_with_a_parameter",
+            "LateOf(a) == x' = x + a /\\ z = 0",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Of <- LateOf",
+            HOLDS,
+        ),
+        (
+            "the_next_itself",
+            "Late == z = 0",
+            "INSTANCE Shared\nNext == x' = x + 1",
+            "Next <- [Shape] Late",
+            HOLDS,
+        ),
+        (
+            "action_through_a_value",
+            "Inner == z\nLate == Twice * 0\nLateOf(a) == Op = 99 /\\ x' = a",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Op <- Late Twice <- Inner Of <- LateOf",
+            HOLDS,
+        ),
+        (
+            "action_of_an_operator_parameter",
+            "Late == LET Do(F(_), n) == F(n) Step(n) == x' = n + 1 /\\ z = 0 IN Do(Step, 1)",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_a_recursion",
+            "RECURSIVE Do(_, _)\n\
+             Do(n, a) == IF n = 0 THEN a ELSE Do(n - 1, a /\\ x' = n + z)\nLate == Do(2, TRUE)",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_an_instance",
+            "J == INSTANCE Steps\nLate == J!Step",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "disabled_action_of_an_instance",
+            "J == INSTANCE Steps\nLate == z + 5\nLateOf(a) == J!Off(Op) /\\ x = a",
+            "INSTANCE Shared\nNext == Of(7)",
+            "Op <- Late Of <- LateOf",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "disabled_action_without_parameters",
+            "J == INSTANCE Steps\nLate == J!Off(Twice)\nInner == z",
+            "INSTANCE Shared\nNext == Op",
+            "Op <- Late Twice <- Inner",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "action_of_an_instance_or_a_value",
+            "J == INSTANCE Steps\nLate == z = 1 \\/ J!Off(1)",
+            "VARIABLE x\nINSTANCE Shared\nNext == Op /\\ x = 9",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "action_of_a_given_instance",
+            "J(c) == INSTANCE Given\nLate == z = 1 \\/ J(1)!Via",
+            "VARIABLE x\nINSTANCE Shared\nNext == Op /\\ x = 9",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "value_of_an_instance",
+            "J == INSTANCE Steps\nLate == LET next == z' IN J!Next",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "used_by_init_only",
+            "Late == z + 5",
+            "INSTANCE Shared\nInit == Op = 5\nNext == FALSE",
+            "Op <- Late",
+            HOLDS,
+        ),
+    ] {
+        let body = replaced_in_shape(late, module);
+        for engine in ENGINES {
+            let name = format!("replaced_{name}");
+            let args = ["--check-refinement", "I"];
+            let (code, text) = run_with(&format!("CONSTANT {cfg}"), &name, engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// Whether the values of an operator change cannot be told, which is an error.
+#[test]
+fn a_replacement_with_parameters_that_may_change_is_an_error() {
+    let body = replaced_in_shape("LateOf(a) == a + z", "INSTANCE Shared\nNext == Of(1) = 99");
+    for engine in ENGINES {
+        let args = ["--check-refinement", "I"];
+        let cfg = "CONSTANT Of <- LateOf";
+        let (code, text) = run_with(cfg, "replaced_operator", engine, &body, &args);
+        assert!(
+            !matches!(code, Some(HOLDS | PROPERTY_VIOLATED)),
+            "{engine}: {text}"
+        );
+        let message = "changes `LateOf`, which the cfg puts in place of a definition";
+        assert!(text.contains(message), "{engine}: {text}");
+    }
+}
+
+/// A spec that keeps `x` and changes `z`, with the definition `late` and an instance `I` of the
+/// abstract `module`, which has `Op`, `Of` and `Twice` of a module that the spec has too.
+/// `Init` is TRUE if `module` has none.
+fn replaced_in_shape(late: &str, module: &str) -> String {
+    let init = match module.contains("Init ==") {
+        true => "",
+        false => "Init == TRUE\n",
+    };
+    format!(
+        "VARIABLE z\nINSTANCE Shared\n{late}\nI == INSTANCE Shape\nInit == x = 1 /\\ z = 0\n\
+         Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+         ---- MODULE Shape ----\nEXTENDS Naturals\n{module}\n{init}====\n\
+         ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op\n====\n\
+         ---- MODULE Steps ----\nEXTENDS Naturals\nVARIABLES x, z\n\
+         Step == x' = x + 1 /\\ z = 0\nNext == z + 5\n\
+         Off(a) == x = 7 /\\ x' = a\n====\n\
+         ---- MODULE Given ----\nEXTENDS Naturals\nCONSTANT c\nVARIABLE x\n\
+         Off == x = 7 /\\ x' = c\nVia == Off"
+    )
+}
+
 /// A definition around a nested abstract module is no constant of it: the variables that the
 /// definition reads count, however the module around has it and whatever kind it is.
 #[test]

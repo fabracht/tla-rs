@@ -2864,7 +2864,7 @@ fn refers_through_operator(
 }
 
 /// An operator's parameters and body.
-pub(super) type Definition = (Vec<Arc<str>>, Arc<Expr>);
+pub(crate) type Definition = (Vec<Arc<str>>, Arc<Expr>);
 
 /// The definition `name` of `defs`, or one that `defs` lacks under the
 /// [`instance_key`](crate::ast::instance_key) of a resolved instance: the body

@@ -16,10 +16,11 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value, infix_symbol};
 use crate::eval::{
-    Definitions, EvalError, StateReads, Use, after_step_from, eval, resolved_abstract_state,
-    resolved_instance_def_names, state_reads,
+    Definitions, EvalError, StateReads, Use, after_step_from, eval, first_used,
+    resolved_abstract_state, resolved_instance_def_names, state_reads,
 };
 use crate::intern::primed_name;
+use crate::level::{Level, LevelAnalysis};
 use crate::substitution::substitute_expr;
 
 /// A module name prefix — an all-uppercase run, or a name ending in `_` — as the
@@ -58,6 +59,9 @@ pub struct AbstractState {
     pub constants: Vec<Arc<str>>,
     /// The constants with parameters.
     pub operators: Vec<Arc<str>>,
+    /// The definitions of the spec that the cfg puts in place of one that the `Next` of the module
+    /// uses. Those that a nested module uses are in `around`.
+    pub replacements: Vec<Arc<str>>,
     /// What a nested module uses of the modules around it: variables, constants, definitions and
     /// operators of instances. The variables that these read are the ones that it sees there.
     pub around: Vec<Expr>,
@@ -72,12 +76,24 @@ pub(crate) fn abstract_predicates(definitions: &Definitions) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// The state of an abstract `module` whose `Init` and `Next` use `used`: the variables it declares,
-/// the constants it declares that are used, and what is used around it.
-pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractState {
+/// Those of `predicates`, which can be the `Init` or the `Next`, that can be the `Next`.
+pub(crate) fn abstract_steps(predicates: &[Arc<str>]) -> Vec<Arc<str>> {
+    let steps = predicates.iter().filter(|name| is_next_name(name));
+    steps.cloned().collect()
+}
+
+/// The state of an abstract `module` whose `Init` and `Next` use `used`, and whose `Next` uses
+/// `used_by_next`: the variables it declares, the constants it declares that are used, the
+/// replacements by the cfg that `Next` uses, and what is used around it.
+pub(crate) fn abstract_state(
+    module: &Spec,
+    used: BTreeSet<Use>,
+    used_by_next: &BTreeSet<Use>,
+) -> AbstractState {
     let scope = module.nested.as_ref();
     let is_own = |name: &Arc<str>| scope.is_none_or(|scope| !scope.captured.contains(name));
     let mut constants = Vec::new();
+    let mut replacements = Vec::new();
     let mut around = Vec::new();
     for used in used {
         let declares = |names: &[Arc<str>]| {
@@ -85,8 +101,12 @@ pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractStat
         };
         if declares(&module.constants) {
             constants.push(used.name);
-        } else if scope.is_some() && !declares(&module.vars) {
+        } else if declares(&module.vars) {
+            continue;
+        } else if scope.is_some() {
             around.push(used.expr());
+        } else if used_by_next.contains(&used) {
+            replacements.push(used.name);
         }
     }
     let (operators, constants) = constants.into_iter().partition(|name| {
@@ -97,6 +117,7 @@ pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractStat
         variables: variables.cloned().collect(),
         constants,
         operators,
+        replacements,
         around,
     }
 }
@@ -134,7 +155,8 @@ fn select_op(
 /// substitution (abstract `v` ← concrete `v`), and a stutter must hold the whole
 /// abstract image fixed, so those implicit identity mappings must be compared too.
 /// `constants` are those for which the instance has an expression that can change. One counts in
-/// a step that changes what its expression reads.
+/// a step that changes what its expression reads, and so does a definition that the cfg puts in
+/// place of one that the abstract `Next` uses ([`Replacements::that_change`]).
 pub struct RefinementSpec {
     alias: Arc<str>,
     init_name: Arc<str>,
@@ -143,12 +165,91 @@ pub struct RefinementSpec {
     constants: Vec<ChangingConstant>,
 }
 
-/// A constant of the abstract module that the instance gives an expression that can change.
+/// A constant of the abstract module that the instance gives an expression that can change, or a
+/// definition that can change and replaces one of the module.
 struct ChangingConstant {
     name: Arc<str>,
+    is_replacement: bool,
     /// `None` for one with parameters, which has no value to compare.
     given: Option<Expr>,
     reads: StateReads,
+}
+
+/// The definitions of a spec that the cfg puts in place of others.
+struct Replacements<'a> {
+    spec: &'a Spec,
+    defs: &'a Definitions,
+    targets: BTreeSet<Arc<str>>,
+    /// Those put in place of the abstract `Next` itself, which is no part of the state.
+    steps: BTreeSet<Arc<str>>,
+}
+
+impl<'a> Replacements<'a> {
+    fn of(spec: &'a Spec, defs: &'a Definitions, next_name: &Arc<str>) -> Self {
+        let steps = (spec.operator_overrides.get(next_name).into_iter().flatten())
+            .map(|replacement| replacement.target.clone())
+            .collect();
+        let targets = (spec.operator_overrides.values().flatten())
+            .map(|replacement| replacement.target.clone())
+            .collect();
+        Self {
+            spec,
+            defs,
+            targets,
+            steps,
+        }
+    }
+
+    /// Those of `names` that can change and are no actions, and in place of each action the
+    /// replacements that it uses: an action has no value in a state, and what it uses may have one.
+    fn that_change(&self, names: &[Arc<str>]) -> Vec<ChangingConstant> {
+        let mut pending = names.to_vec();
+        let mut seen = BTreeSet::new();
+        let mut changing = Vec::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let value = Expr::Var(name.clone());
+            let Some(reads) = state_reads(&value, &self.spec.vars, self.defs) else {
+                continue;
+            };
+            if self.steps.contains(&name) || reads.next_state && self.is_action(&name) {
+                pending.extend(self.used_by(&name));
+            } else {
+                changing.push(ChangingConstant {
+                    given: self.params_of(&name).is_empty().then_some(value),
+                    is_replacement: true,
+                    name,
+                    reads,
+                });
+            }
+        }
+        changing
+    }
+
+    fn params_of(&self, name: &Arc<str>) -> &[Arc<str>] {
+        self.defs.get(name).map_or(&[], |(params, _)| params)
+    }
+
+    /// The replacements that `name` uses, but not those that only one of them uses.
+    fn used_by(&self, name: &Arc<str>) -> BTreeSet<Arc<str>> {
+        self.defs.get(name).map_or_else(BTreeSet::new, |(_, body)| {
+            first_used(&self.targets, body, self.defs)
+        })
+    }
+
+    /// Whether the definition `name`, which reaches a prime, is an action. If not, the prime is in
+    /// a part that its value does not depend on.
+    fn is_action(&self, name: &Arc<str>) -> bool {
+        let params = self.params_of(name).len();
+        let used = match params {
+            0 => Expr::Var(name.clone()),
+            _ => Expr::FnCall(name.clone(), vec![Expr::Lit(Value::Bool(true)); params]),
+        };
+        let level = LevelAnalysis::in_run(&self.spec.vars, self.defs).levels(&used);
+        level.exact >= Level::Action
+    }
 }
 
 impl RefinementSpec {
@@ -196,6 +297,7 @@ impl RefinementSpec {
             let reads = state_reads(&expr, &spec.vars, defs)?;
             Some(ChangingConstant {
                 name: name.clone(),
+                is_replacement: false,
                 given: has_value.then_some(expr),
                 reads,
             })
@@ -206,8 +308,15 @@ impl RefinementSpec {
             .filter_map(|used| state_reads(&used, &spec.vars, defs))
             .flat_map(|reads| reads.variables)
             .collect();
+        let replacements =
+            Replacements::of(spec, defs, &next_name).that_change(&state.replacements);
         let constants = state.constants.iter().map(|name| (name, true));
         let operators = state.operators.iter().map(|name| (name, false));
+        let constants = constants
+            .chain(operators)
+            .filter_map(|(name, has_value)| changing(name, has_value))
+            .chain(replacements)
+            .collect();
 
         Ok(Self {
             alias: alias.clone(),
@@ -219,10 +328,7 @@ impl RefinementSpec {
                 .map(given)
                 .chain(read_around.into_iter().map(Expr::Var))
                 .collect(),
-            constants: constants
-                .chain(operators)
-                .filter_map(|(name, has_value)| changing(name, has_value))
-                .collect(),
+            constants,
         })
     }
 
@@ -332,19 +438,28 @@ impl RefinementSpec {
                 Some(Ok(true)) => continue,
                 Some(Ok(false)) => return Ok(false),
                 Some(Err(error)) if !constant.reads.next_state => error,
-                Some(Err(_)) | None => self.cannot_tell(&constant.name),
+                Some(Err(_)) | None => self.cannot_tell(constant),
             };
             undecided = undecided.or(Some(error));
         }
         undecided.map_or(Ok(true), Err)
     }
 
-    fn cannot_tell(&self, constant: &Arc<str>) -> EvalError {
-        let constant = crate::ast::written_name(constant);
+    fn cannot_tell(&self, constant: &ChangingConstant) -> EvalError {
+        let name = crate::ast::written_name(&constant.name);
+        let changed = match constant.is_replacement {
+            true => format!(
+                "`{name}`, which the cfg puts in place of a definition that the abstract module \
+                 uses, and which has parameters and reads the state"
+            ),
+            false => format!(
+                "the constant `{name}` of the abstract module, for which the instance has an \
+                 operator or a primed expression that reads the state"
+            ),
+        };
         EvalError::domain_error(format!(
             "--check-refinement: cannot tell whether a step that is not one of `{}!{}` changes \
-             the constant `{constant}` of the abstract module, for which the instance has an \
-             operator or a primed expression that reads the state",
+             {changed}",
             self.alias, self.next_name
         ))
     }

@@ -344,6 +344,27 @@ pub(crate) fn state_reads(
     (reads.search_data || !reads.variables.is_empty()).then_some(reads)
 }
 
+/// Those of the definitions `sought` that `expr` uses, also through others, but not those that only
+/// one of them uses.
+pub(crate) fn first_used(
+    sought: &BTreeSet<Arc<str>>,
+    expr: &Expr,
+    defs: &Definitions,
+) -> BTreeSet<Arc<str>> {
+    let found = std::cell::RefCell::new(BTreeSet::new());
+    let is_one = |part: &Expr| match part {
+        Expr::Var(name) | Expr::FnCall(name, _) | Expr::CustomOp(name, ..)
+            if sought.contains(name) =>
+        {
+            found.borrow_mut().insert(name.clone());
+            true
+        }
+        _ => false,
+    };
+    uses_outside(expr, defs, &[], &|_| false, &is_one);
+    found.into_inner()
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,
@@ -436,10 +457,7 @@ fn uses_outside(
         }
         let found = match &used.instance {
             Some(alias) => instances.operator(alias, &used.name),
-            None => match definition(defs, &used.name) {
-                Some(found) => Some(found.into_owned()),
-                None => instances.definition(&used.name),
-            },
+            None => instances.definition_in_run(defs, &used.name),
         };
         if let Some((params, body)) = found {
             let mut bound: Vec<Arc<str>> = used.bound.into_iter().chain(params).collect();
@@ -459,14 +477,26 @@ fn uses_outside(
 /// The definitions of the instances of the run that have parameters, each given arguments
 /// that stand for nothing: an argument is looked into where the call is written.
 #[derive(Default)]
-struct GivenInstances(HashMap<Arc<str>, Definitions>);
+pub(crate) struct GivenInstances(HashMap<Arc<str>, Definitions>);
 
 impl GivenInstances {
     /// The operator `name` of the instance `alias` of the run.
-    fn operator(&mut self, alias: &Arc<str>, name: &Arc<str>) -> Option<Definition> {
+    pub(crate) fn operator(&mut self, alias: &Arc<str>, name: &Arc<str>) -> Option<Definition> {
         let resolved =
             RESOLVED_INSTANCES.with(|instances| instances.borrow().get(alias)?.get(name).cloned());
         resolved.or_else(|| self.keyed(alias, &crate::ast::instance_key(alias, name)))
+    }
+
+    /// The definition `name` of `defs`, or of an instance of the run.
+    pub(crate) fn definition_in_run(
+        &mut self,
+        defs: &Definitions,
+        name: &Arc<str>,
+    ) -> Option<Definition> {
+        match definition(defs, name) {
+            Some(found) => Some(found.into_owned()),
+            None => self.definition(name),
+        }
     }
 
     /// The definition that others of its instance name by its [key](crate::ast::instance_key).

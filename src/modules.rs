@@ -6630,9 +6630,16 @@ pub fn resolve_instance_list(
                         registry,
                     };
                     let predicates = crate::refinement::abstract_predicates(&scoped);
-                    let starts = predicates.iter().map(|name| Use::of_name(name, false));
-                    let used = instanced.uses(starts.collect(), &definitions);
-                    let state = crate::refinement::abstract_state(module, used);
+                    let used_by = |names: Vec<Arc<str>>| {
+                        let starts = names.iter().map(|name| Use::of_name(name, false));
+                        instanced.uses(starts.collect(), &definitions)
+                    };
+                    let steps = crate::refinement::abstract_steps(&predicates);
+                    let state = crate::refinement::abstract_state(
+                        module,
+                        used_by(predicates),
+                        &used_by(steps),
+                    );
                     abstract_states.insert(alias.clone(), state);
                 }
                 substitutions
