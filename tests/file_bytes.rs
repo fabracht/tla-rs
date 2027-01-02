@@ -106,11 +106,15 @@ fn a_scenario_file_is_read_like_a_spec() {
 
 #[test]
 fn a_byte_that_is_not_utf8_is_one_element_of_a_string() {
-    let invariants: [&[u8]; 4] = [
+    let invariants: [&[u8]; 8] = [
         b"Len(\"caf\xe9\") = 4",
         b"SubSeq(\"caf\xe9s\", 5, 5) = \"s\"",
         b"Tail(\"\xe9s\") = \"s\"",
         b"Len(\"caf\xe2\x82\") = 4",
+        b"Len(\"a\xed\xa0\x80z\") = 3",
+        b"Len(\"a\xed\xa0z\") = 3",
+        b"Len(\"\xed\xa0\xbd\xed\xb8\x80\") = 2",
+        b"Len(\"\xe0\x80\xaf\") = 3",
     ];
     for invariant in invariants {
         let spec = [

@@ -8,8 +8,27 @@ use crate::span::Span;
 /// Latin-1 can be checked.
 pub fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    Ok(String::from_utf8(bytes).unwrap_or_else(|error| with_replacements(error.as_bytes())))
+}
+
+/// `bytes` with U+FFFD for each part that is not UTF-8. The bytes that would encode half of a
+/// surrogate pair count as one part.
+fn with_replacements(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(chunk) = rest.utf8_chunks().next() {
+        text.push_str(chunk.valid());
+        rest = &rest[chunk.valid().len()..];
+        let skipped = match rest {
+            [] => break,
+            [0xED, 0xA0..=0xBF, 0x80..=0xBF, ..] => 3,
+            [0xED, 0xA0..=0xBF, ..] => 2,
+            _ => chunk.invalid().len(),
+        };
+        text.push(char::REPLACEMENT_CHARACTER);
+        rest = &rest[skipped..];
+    }
+    text
 }
 
 /// [`read_text`] of a module, without a byte order mark at its start.
