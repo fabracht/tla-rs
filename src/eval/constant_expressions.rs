@@ -70,6 +70,11 @@ const RECENT_VALUES_OF_ASSUMES: usize = 1 << 10;
 /// How many members such a value can have, with those of what it was found for.
 const RECENT_MEMBERS: usize = 1 << 8;
 
+/// How many members the values that take the place of others can have while the `ASSUME`s are
+/// evaluated. Counting them takes time at each change, which a state that a recursive operator
+/// passes on, made again at each step, would not get back.
+const REPLACING_MEMBERS_OF_ASSUMES: usize = 1 << 8;
+
 /// How many times such an expression is looked up before a quarter of them have to find a value.
 const TRIED_LOOKUPS: u32 = 1 << 10;
 
@@ -207,6 +212,8 @@ struct Run {
     recent: Vec<Option<Recent>>,
     /// How many recent values there can be, a power of two.
     recent_values: usize,
+    /// How many members the values that take the place of others can have.
+    replacing_members: usize,
     /// What the constants made for the run hold, by address, and its members together.
     held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
@@ -285,7 +292,7 @@ pub(crate) fn keep_constant_expressions<'a>(
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
     let unvisited = Entry::Unvisited { is_made: false };
-    keep_from(unvisited, RECENT_VALUES, expressions, defs)
+    keep_from(unvisited, RECENT_VALUES, MADE_MEMBERS, expressions, defs)
 }
 
 /// [`keep_constant_expressions`] while `assumes` are evaluated. What is kept has the limit of
@@ -296,12 +303,19 @@ pub(crate) fn keep_while_assuming<'a>(
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
     let unseen = Entry::Unseen { evaluations: 0 };
-    keep_from(unseen, RECENT_VALUES_OF_ASSUMES, assumes, defs)
+    keep_from(
+        unseen,
+        RECENT_VALUES_OF_ASSUMES,
+        REPLACING_MEMBERS_OF_ASSUMES,
+        assumes,
+        defs,
+    )
 }
 
 fn keep_from<'a>(
     first: Entry,
     recent_values: usize,
+    replacing_members: usize,
     expressions: impl IntoIterator<Item = &'a Expr>,
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
@@ -331,6 +345,7 @@ fn keep_from<'a>(
         kept: Vec::new(),
         recent: Vec::new(),
         recent_values,
+        replacing_members,
         held: HashMap::default(),
         made_members: 0,
         refused: VecDeque::new(),
@@ -607,6 +622,10 @@ impl Run {
             };
             let (held, others): (Vec<&Value>, Vec<&Value>) =
                 read.iter().flatten().partition(is_held);
+            if !self.can_replace(others.iter().copied()) {
+                self.constants[index].read = replaced;
+                return false;
+            }
             held.iter().for_each(|value| self.hold(value));
             self.release(replaced.iter().flatten());
             if !self.hold_within_limit(others.into_iter()) {
@@ -618,6 +637,12 @@ impl Run {
         }
         self.constants[index].read = read;
         true
+    }
+
+    /// Whether `values` are small enough to take the place of others.
+    fn can_replace<'v>(&self, values: impl Iterator<Item = &'v Value>) -> bool {
+        self.replacing_members >= MADE_MEMBERS
+            || members_with(0, values, self.replacing_members).is_some()
     }
 
     /// Counts `values` for the limit of the expressions made for the run; when that is more than
@@ -733,7 +758,12 @@ impl Run {
         self.forget(index);
         if self.constants[index].is_made {
             let has_room = match &known {
-                Known::Value(value) => self.hold_within_limit(std::iter::once(value)),
+                Known::Value(value) => {
+                    let is_held =
+                        held_address(value).is_some_and(|address| self.held.contains_key(&address));
+                    (changes == 0 || is_held || self.can_replace(std::iter::once(value)))
+                        && self.hold_within_limit(std::iter::once(value))
+                }
                 Known::Function(_) => {
                     let has_room = self.made_members + KEPT_POINTS <= MADE_MEMBERS;
                     self.made_members += if has_room { KEPT_POINTS } else { 0 };
@@ -1834,6 +1864,30 @@ mod tests {
         with_state_vars(&[], || {
             for point in 0..10 {
                 env.insert(name("p"), Value::Int(point));
+                for _ in 0..3 {
+                    let value = constant_value(&assumes[0], &mut env, &defs, |_| Ok(Value::Int(0)));
+                    assert_eq!(value.unwrap(), Value::Int(0));
+                }
+            }
+        });
+        assert_eq!(COUNTINGS.get() - before, 1);
+    }
+
+    /// The members of a large collection in a record made again for each `p` are not counted for
+    /// each: the expression that reads the record is given up at the first change.
+    #[test]
+    fn a_large_collection_in_what_replaces_another_value_is_not_counted_again() {
+        let assumes = [Expr::SetMinus(Box::new(var("S")), Box::new(var("T")))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let mut env = Env::new();
+        let members = REPLACING_MEMBERS_OF_ASSUMES as i64 + 1;
+        let large = Value::set((0..members).map(Value::Int).collect());
+        let before = COUNTINGS.get();
+        with_state_vars(&[], || {
+            for point in 0..10 {
+                let made = Value::tuple(vec![large.clone(), Value::Int(point)]);
+                env.insert(name("S"), made);
                 for _ in 0..3 {
                     let value = constant_value(&assumes[0], &mut env, &defs, |_| Ok(Value::Int(0)));
                     assert_eq!(value.unwrap(), Value::Int(0));
