@@ -141,16 +141,26 @@ fn another_instance_of_a_let_is_refused() {
     }
 }
 
-/// An instance of a `LET` of a module that has no name in common with that of the imported one is
-/// used, as in SANY, which joins the two.
+/// An instance of a `LET` of another module is used where the imported one does not show what the
+/// `LET` uses of it, as in SANY, which joins the two, also when both modules import one module.
 #[test]
 fn an_instance_of_a_let_of_an_unrelated_module_stays() {
-    assert_value(
-        "LetUnrelated",
-        "EXTENDS A\nVARIABLE x\nV == <<I!Value, LET I == INSTANCE Other WITH c <- 2 IN I!Pair>>",
-        &[GIVEN, ONE, ("Other", "CONSTANT c\nPair == <<c, 9>>")],
-        "<<1, <<2, 9>>>>",
-    );
+    let given = ("Given", "EXTENDS TLCExt\nCONSTANT c\nValue == c");
+    for (name, other) in [
+        ("LetUnrelated", "CONSTANT c\nPair == <<c, 9>>"),
+        (
+            "LetImportsAlike",
+            "EXTENDS TLCExt\nCONSTANT c\nPair == <<c, 9>>",
+        ),
+        ("LetNotUsed", "CONSTANT c\nValue == c + 5\nPair == <<c, 9>>"),
+    ] {
+        assert_value(
+            name,
+            "EXTENDS A\nVARIABLE x\nV == <<I!Value, LET I == INSTANCE Other WITH c <- 2 IN I!Pair>>",
+            &[given, ONE, ("Other", other)],
+            "<<1, <<2, 9>>>>",
+        );
+    }
 }
 
 /// The instances nested in the one of a `LET` are reached through the first one too.

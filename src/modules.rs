@@ -879,7 +879,7 @@ impl ModuleRegistry {
     /// same name already, with as many parameters: from a module it extends, from an unnamed
     /// `INSTANCE` before it, or from the modules around it. The first one counts, as in SANY,
     /// also before an instance of a `LET`, whose body then uses the first. One of a `LET` stays where
-    /// it is of another module that has no name in common with that of the first.
+    /// it is of another module and nothing uses a name through it that the first one shows too.
     /// Returns a warning for each, and the error of an instance that is not the same.
     fn keep_first_instances(
         &mut self,
@@ -897,7 +897,8 @@ impl ModuleRegistry {
         let mut warnings = Vec::new();
         let mut kept = Vec::new();
         let mut repeated_in_let = Vec::new();
-        for inst in std::mem::take(&mut spec.instances) {
+        let instances = std::mem::take(&mut spec.instances);
+        for inst in instances.iter().cloned() {
             let Some(alias) = &inst.alias else {
                 let shown = self.exported_names(&inst.module_name, base_path);
                 let origins = shown.origins.iter();
@@ -924,7 +925,11 @@ impl ModuleRegistry {
             };
             if in_let.is_some()
                 && first.module_name != inst.module_name
-                && self.have_no_common_name(&first.module_name, &inst.module_name, base_path)
+                && !self.shows_one_of(
+                    &first.module_name,
+                    &used_through(alias, spec, &instances),
+                    base_path,
+                )
             {
                 kept.push(inst);
                 continue;
@@ -949,24 +954,23 @@ impl ModuleRegistry {
         Ok(warnings)
     }
 
-    /// Whether instances of the modules `first` and `second` show no definition or instance of the
-    /// same name.
-    fn have_no_common_name(
+    /// Whether an instance of `module` shows one of `names`.
+    fn shows_one_of(
         &mut self,
-        first: &Arc<str>,
-        second: &Arc<str>,
+        module: &Arc<str>,
+        names: &BTreeSet<Arc<str>>,
         base_path: &Path,
     ) -> bool {
-        let first = self.exported_names(first, base_path).clone();
-        let second = self.exported_names(second, base_path);
-        let aliases = second
-            .instances
+        let shown = self.exported_names(module, base_path);
+        if names.iter().any(|name| shown.contains(name)) {
+            return true;
+        }
+        let Ok(loaded) = self.load(module, base_path).cloned() else {
+            return false;
+        };
+        names
             .iter()
-            .filter_map(|inst| inst.alias.as_ref());
-        let mut names = second.definitions.iter().chain(aliases);
-        !names.any(|name| {
-            first.definitions.contains(name) || declares_instance(&first.instances, name)
-        })
+            .any(|name| self.imports(&loaded, name, base_path))
     }
 
     /// The instance `inst` and those nested in it, each by the path that the parser gives it and by
@@ -5880,6 +5884,29 @@ fn imported_definitions<'a>(
     links
         .filter(|link| imports.scoped.contains_key(&link.key) && !own.contains_key(&link.name))
         .map(Link::renaming)
+        .collect()
+}
+
+/// The names that `module`, which has `instances`, uses through the one called `alias`: operators
+/// of it and instances nested in it.
+fn used_through(alias: &str, module: &Spec, instances: &[InstanceDecl]) -> BTreeSet<Arc<str>> {
+    let mut module = module.clone();
+    let checked = crate::primed_bindings::checked_expressions(&mut module);
+    let checked: Vec<Expr> = checked.into_iter().map(|(_, expr)| expr.clone()).collect();
+    let given = instances.iter().flat_map(|inst| &inst.substitutions);
+    let definitions = module.definitions.values();
+    (definitions.map(|(_, body)| body.as_ref()))
+        .chain(given.map(|(_, expr)| expr))
+        .chain(&checked)
+        .chain(&module.assumes)
+        .flat_map(|expr| crate::eval::free_uses(expr, &[]))
+        .filter_map(|used| {
+            let nested = used.instance.as_deref()?.strip_prefix(alias)?;
+            match nested.strip_prefix('!') {
+                Some(path) => path.split('!').next().map(Arc::from),
+                None => nested.is_empty().then_some(used.name),
+            }
+        })
         .collect()
 }
 
