@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -556,6 +557,13 @@ fn walk_replacement(
     }
 }
 
+/// Whether the sets are equal, as far as the parts of what is in them tell: a set or a function
+/// that is not listed can be another one for all that is known.
+fn is_surely_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    let (is_equal, undecided) = crate::lazy_value::noted_by(|| left == right);
+    is_equal && undecided.is_none()
+}
+
 fn walk_inner(
     node: &Expr,
     cont: &Cont<'_>,
@@ -760,8 +768,11 @@ fn walk_inner(
                     .collect()
             };
             let expand = || (!is_read).then(|| Expansion::Elements(Rc::new(dom.clone()), items()));
-            let items = match part.and_then(|part| part.expansion(expand)) {
-                Some(Expansion::Elements(kept_for, kept)) if *kept_for == dom => kept,
+            let part_with_elements = part.filter(|_| !dom.is_empty());
+            let items = match part_with_elements.and_then(|part| part.expansion(expand)) {
+                Some(Expansion::Elements(kept_for, kept)) if is_surely_equal(&kept_for, &dom) => {
+                    kept
+                }
                 _ => items(),
             };
             if assigns_nothing(node, part, env, ctx, run) {

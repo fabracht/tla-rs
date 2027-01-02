@@ -2,6 +2,7 @@
 //! not for each state.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// What is counted.
 #[derive(Clone, Copy)]
@@ -30,7 +31,9 @@ pub(crate) fn count(work: Work) {
 fn done_by(source: &str, n: i64, work: Work) -> (usize, usize) {
     use crate::ast::Value;
     use crate::checker::{CheckResult, check};
-    let folder = std::env::temp_dir().join(format!("tla_work_{}_{n}", work as usize));
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let (process, check_number) = (std::process::id(), CHECKS.fetch_add(1, Ordering::Relaxed));
+    let folder = std::env::temp_dir().join(format!("tla_work_{process}_{check_number}"));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("Spec.tla");
     std::fs::write(&path, source).unwrap();
@@ -108,4 +111,36 @@ Inv == a \in D /\ b \in D /\ c \in D
     let (evaluations, states) = done_by(source, 14, Work::Evaluation);
     assert_eq!(states, 15 * 15 * 15);
     assert!(evaluations < 6 * states, "{evaluations} for {states}");
+}
+
+/// A `\A` whose set holds sets that are not listed has the elements of each state, and a
+/// comparison with those of another state is no error.
+#[test]
+fn a_set_of_unlisted_sets_is_not_taken_for_that_of_another_state() {
+    let source = r"---- MODULE Spec ----
+EXTENDS Integers
+CONSTANT N
+VARIABLE x
+Init == x = 0
+Next == \A S \in {{n \in Nat : n > x}} : x' = IF N \in S THEN x + 1 ELSE x
+====";
+    assert_eq!(done_by(source, 2, Work::Scope).1, 3);
+}
+
+/// An empty set of a `\A` does not take the place of the first one with elements.
+#[test]
+fn the_elements_of_a_set_that_was_empty_are_put_in_place_once() {
+    let source = r"---- MODULE Spec ----
+EXTENDS Integers
+CONSTANT N
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Next == /\ x < N
+        /\ x' = x + 1
+        /\ \A i \in (IF x = 0 THEN {} ELSE 1..5) : i < 9 /\ y' = y
+        /\ y' = y
+====";
+    let (few, _) = done_by(source, 20, Work::Substitution);
+    let (many, _) = done_by(source, 400, Work::Substitution);
+    assert!(few > 0 && many < 2 * few, "{few} {many}");
 }

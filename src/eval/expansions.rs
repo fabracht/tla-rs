@@ -4,7 +4,8 @@
 //! Walking `Next` replaces the parameters of each operator it calls by the arguments, the
 //! names of each `LET` by their definitions, and asks of every part whether it primes a
 //! variable. None of this depends on the state, so it is worked out once for each part and
-//! the definitions in scope there.
+//! the definitions in scope there. The copies of the body of a `\A`, one for each element of its
+//! set, are those of the first set that is not empty, and the walker asks whether it has that one.
 //!
 //! Parts are identified by address, as in [`super::constant_expressions`]: those the run
 //! starts with, which it borrows, and those made for it, which are kept here until it ends.
@@ -20,11 +21,11 @@ use std::sync::Arc;
 
 use super::Definitions;
 use super::ast_utils::{expr_references, visit_subexpressions};
-use super::constant_expressions::{AddressHasher, address, know_expressions};
+use super::constant_expressions::{AddressHasher, address, know_expressions, members_with};
 use crate::ast::{Expr, Value};
 
-/// How many nodes the expressions made for a run may have together, a definition in a scope
-/// counted as one.
+/// How many nodes the expressions made for a run may have together, a definition in a scope and
+/// a member of the set of a `\A` counted as one.
 const KEPT_NODES: usize = 1 << 20;
 
 /// How many more nodes the copies of properties, one for each element they are quantified over,
@@ -57,7 +58,8 @@ pub(super) struct NamedDisjunct {
 pub(super) enum Expansion {
     Body(Rc<Expr>),
     Conjuncts(Rc<[Expr]>),
-    /// The body of a `\A` for each element of the set, which is the one it was first walked with.
+    /// The body of a `\A` for each element of the set, which is the first one it was walked with
+    /// that is not empty.
     Elements(Rc<BTreeSet<Value>>, Rc<[Expr]>),
     Disjuncts(Rc<[NamedDisjunct]>),
     Scope(Rc<Definitions>),
@@ -292,7 +294,11 @@ fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made
     let nodes = nodes.into_inner();
     let size = match expansion {
         Expansion::Scope(definitions) => definitions.len(),
-        _ => nodes.len(),
+        Expansion::Elements(elements, _) => {
+            let members = members_with(0, elements.iter(), KEPT_NODES);
+            nodes.len() + members.unwrap_or(KEPT_NODES)
+        }
+        Expansion::Body(_) | Expansion::Conjuncts(_) | Expansion::Disjuncts(_) => nodes.len(),
     };
     let is_kept = KEPT.with_borrow_mut(|kept| {
         let Some(kept) = kept.as_mut() else {
@@ -437,6 +443,23 @@ mod tests {
         let room = KEPT.with_borrow(|kept| kept.as_ref().unwrap().room);
         assert_eq!(room, KEPT_NODES);
         assert!(body_of(&part_of(&next, &defs).unwrap(), "x").is_some());
+    }
+
+    #[test]
+    fn the_members_of_the_set_of_a_universal_condition_take_room() {
+        let (next, defs) = (Expr::Var("Next".into()), Definitions::new());
+        let _run = keep_constant_expressions([&next], &defs);
+        let member = Value::set((0..1000).map(Value::Int).collect());
+        let elements = Rc::new(BTreeSet::from([member]));
+        let expand = || {
+            Some(Expansion::Elements(
+                elements,
+                [Expr::Var("x".into())].into(),
+            ))
+        };
+        assert!(part_of(&next, &defs).unwrap().expansion(expand).is_some());
+        let room = KEPT.with_borrow(|kept| kept.as_ref().unwrap().room);
+        assert!(room < KEPT_NODES - 1000, "{room}");
     }
 
     #[test]
