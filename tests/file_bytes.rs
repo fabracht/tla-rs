@@ -67,19 +67,41 @@ fn a_byte_that_is_not_utf8_is_an_error_in_code() {
 }
 
 #[test]
-fn different_bytes_of_strings_stay_different() {
-    let spec = |second: &'static [u8]| {
+fn a_byte_that_is_not_utf8_is_the_replacement_character_in_a_string() {
+    let equals = |second: &[u8]| {
         code(
             "string",
-            &[HEADER, b"Inv == \"\xe9\" # \"", second, b"\"\n", BODY],
+            &[HEADER, b"Inv == \"\xe9\" = \"", second, b"\"\n", BODY],
             &[CFG, b"INVARIANT Inv\n"],
         )
     };
-    assert_eq!(spec(b"\xe8"), Some(0));
-    assert_eq!(spec(b"\xe9"), Some(12));
-    assert_eq!(spec("é".as_bytes()), Some(0));
-    assert_eq!(spec("\u{f7e9}".as_bytes()), Some(0));
-    assert_eq!(spec("\u{e9e9}".as_bytes()), Some(0));
+    assert_eq!(equals("\u{fffd}".as_bytes()), Some(0));
+    assert_eq!(equals(b"\xe2\x82"), Some(0));
+    assert_eq!(equals("é".as_bytes()), Some(12));
+    assert_eq!(equals("\u{e9e9}".as_bytes()), Some(12));
+}
+
+#[test]
+fn a_scenario_file_is_read_like_a_spec() {
+    let folder = folder("scenario");
+    write(
+        &folder,
+        "S.tla",
+        &[
+            HEADER,
+            b"VARIABLE x\nInit == x = \"\"\nNext == x = \"\" /\\ x' = \"\xe9\"\n====\n",
+        ],
+    );
+    write(&folder, "S.cfg", &[CFG]);
+    write(&folder, "steps.txt", &[b"step: x' = \"\xe9\"\n"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_tla"))
+        .arg(folder.join("S.tla"))
+        .arg("--scenario")
+        .arg(format!("@{}", folder.join("steps.txt").display()))
+        .output()
+        .expect("run tla");
+    std::fs::remove_dir_all(&folder).expect("remove folder");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[test]
@@ -88,7 +110,7 @@ fn a_byte_that_is_not_utf8_is_one_element_of_a_string() {
         b"Len(\"caf\xe9\") = 4",
         b"SubSeq(\"caf\xe9s\", 5, 5) = \"s\"",
         b"Tail(\"\xe9s\") = \"s\"",
-        b"SubSeq(\"\xe9\", 1, 1) # SubSeq(\"\xe8\", 1, 1)",
+        b"Len(\"caf\xe2\x82\") = 4",
     ];
     for invariant in invariants {
         let spec = [
@@ -104,16 +126,20 @@ fn a_byte_that_is_not_utf8_is_one_element_of_a_string() {
 }
 
 #[test]
-fn a_byte_that_is_not_utf8_takes_one_column() {
-    let bullets: &[u8] = b"Inv == ~ (* caf\xe9 *) /\\ x = 1\n                    /\\ x = 2\n";
-    let spec = [
-        HEADER,
-        b"VARIABLE x\n",
-        bullets,
-        &BODY[b"VARIABLE x\n".len()..],
-    ];
-    let found = code("column", &spec, &[CFG, b"INVARIANT Inv\n"]);
-    assert_eq!(found, Some(0));
+fn what_is_read_as_one_character_takes_one_column() {
+    let next_line = b" *) /\\ x = 1\n                 /\\ x = 2\n";
+    for character in [&b"\xe9"[..], b"\xe2\x82", "\u{e9e9}".as_bytes(), b"z"] {
+        let spec = [
+            HEADER,
+            b"VARIABLE x\n",
+            b"Inv == ~ (* ",
+            character,
+            next_line,
+            &BODY[b"VARIABLE x\n".len()..],
+        ];
+        let found = code("column", &spec, &[CFG, b"INVARIANT Inv\n"]);
+        assert_eq!(found, Some(0), "{}", character.escape_ascii());
+    }
 }
 
 #[test]
