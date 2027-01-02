@@ -344,6 +344,15 @@ pub(crate) fn state_reads(
     (reads.search_data || !reads.variables.is_empty()).then_some(reads)
 }
 
+/// The definitions that `expr` uses, through what it uses as well, those of instances left out.
+pub(crate) fn definitions_used(expr: &Expr, defs: &Definitions) -> BTreeSet<Arc<str>> {
+    let used = uses_outside(expr, defs, &[], &|_| false, &|_| false).1;
+    used.into_iter()
+        .filter(|used| used.instance.is_none() && defs.contains_key(&used.name))
+        .map(|used| used.name)
+        .collect()
+}
+
 /// Whether `expr` calls an operator of an instance.
 pub(crate) fn calls_instance(
     expr: &Expr,

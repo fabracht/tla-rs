@@ -16,10 +16,11 @@ use std::sync::Arc;
 
 use crate::ast::{Env, Expr, Spec, State, Value, infix_symbol};
 use crate::eval::{
-    Definitions, EvalError, StateReads, Use, after_step_from, eval, resolved_abstract_state,
-    resolved_instance_def_names, state_reads,
+    Definitions, EvalError, StateReads, Use, after_step_from, calls_instance, definitions_used,
+    eval, resolved_abstract_state, resolved_instance_def_names, state_reads,
 };
 use crate::intern::primed_name;
+use crate::level::{Level, LevelAnalysis};
 use crate::substitution::substitute_expr;
 
 /// A module name prefix — an all-uppercase run, or a name ending in `_` — as the
@@ -155,8 +156,7 @@ fn select_op(
 /// abstract image fixed, so those implicit identity mappings must be compared too.
 /// `constants` are those for which the instance has an expression that can change. One counts in
 /// a step that changes what its expression reads, and so does a definition that the cfg puts in
-/// place of one that the abstract `Next` uses. One that is an action has no value in a state and is
-/// no part of it.
+/// place of one that the abstract `Next` uses ([`replaced_state`]).
 pub struct RefinementSpec {
     alias: Arc<str>,
     init_name: Arc<str>,
@@ -173,6 +173,46 @@ struct ChangingConstant {
     /// `None` for one with parameters, which has no value to compare.
     given: Option<Expr>,
     reads: StateReads,
+}
+
+/// Those of `replacements` that are no actions, and in place of each action the replacements that
+/// it uses: an action has no value in a state, and what it uses may have one.
+fn replaced_state(
+    replacements: &[Arc<str>],
+    spec: &Spec,
+    defs: &Definitions,
+) -> BTreeSet<Arc<str>> {
+    let targets: BTreeSet<&Arc<str>> = (spec.operator_overrides.values().flatten())
+        .map(|replacement| &replacement.target)
+        .collect();
+    let mut pending = replacements.to_vec();
+    let mut actions = BTreeSet::new();
+    let mut state = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !is_action(&name, spec, defs) {
+            state.insert(name);
+        } else if actions.insert(name.clone()) {
+            let used = definitions_used(&Expr::Var(name), defs);
+            pending.extend(used.into_iter().filter(|name| targets.contains(name)));
+        }
+    }
+    state
+}
+
+/// Whether the definition `name` is an action, or another expression whose value takes two states.
+/// The level of an operator of an instance is not known, so a definition that reaches a prime and
+/// calls one counts as an action.
+fn is_action(name: &Arc<str>, spec: &Spec, defs: &Definitions) -> bool {
+    let params = defs.get(name).map_or(0, |(params, _)| params.len());
+    let used = match params {
+        0 => Expr::Var(name.clone()),
+        _ => Expr::FnCall(name.clone(), vec![Expr::Lit(Value::Bool(true)); params]),
+    };
+    let reads_next_state =
+        state_reads(&used, &spec.vars, defs).is_some_and(|reads| reads.next_state);
+    reads_next_state
+        && (LevelAnalysis::new(&spec.vars, defs).levels(&used).exact >= Level::Action
+            || calls_instance(&used, defs, &[]))
 }
 
 impl RefinementSpec {
@@ -236,11 +276,12 @@ impl RefinementSpec {
                 (state.operators.iter())
                     .filter_map(|name| changing(name, given(name), false, false)),
             )
-            .chain((state.replacements.iter()).filter_map(|name| {
-                let has_value = defs.get(name).is_none_or(|(params, _)| params.is_empty());
-                changing(name, Expr::Var(name.clone()), has_value, true)
-                    .filter(|replacement| !replacement.reads.next_state)
-            }))
+            .chain(
+                (replaced_state(&state.replacements, spec, defs).iter()).filter_map(|name| {
+                    let has_value = defs.get(name).is_none_or(|(params, _)| params.is_empty());
+                    changing(name, Expr::Var(name.clone()), has_value, true)
+                }),
+            )
             .collect();
 
         Ok(Self {

@@ -1043,6 +1043,20 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
             HOLDS,
         ),
         (
+            "with_a_prime_it_does_not_use",
+            "Late == LET next == z' IN z + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "used_by_an_action",
+            "Late == z + 5\nLateOf(a) == Op = 99 /\\ x' = a",
+            "INSTANCE Shared\nNext == Of(1)",
+            "Op <- Late Of <- LateOf",
+            PROPERTY_VIOLATED,
+        ),
+        (
             "action",
             "Late == x < 2 /\\ x' = x + 1 /\\ z' = 0",
             "INSTANCE Shared\nNext == Op",
@@ -1059,7 +1073,7 @@ fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
         (
             "used_by_init_only",
             "Late == z + 5",
-            "INSTANCE Shared\nStart == Op = 5\nNext == FALSE",
+            "INSTANCE Shared\nInit == Op = 5\nNext == FALSE",
             "Op <- Late",
             HOLDS,
         ),
@@ -1093,11 +1107,16 @@ fn a_replacement_with_parameters_that_may_change_is_an_error() {
 
 /// A spec that keeps `x` and changes `z`, with the definition `late` and an instance `I` of the
 /// abstract `module`, which has `Op`, `Of` and `Twice` of a module that the spec has too.
+/// `Init` is TRUE if `module` has none.
 fn replaced_in_shape(late: &str, module: &str) -> String {
+    let init = match module.contains("Init ==") {
+        true => "",
+        false => "Init == TRUE\n",
+    };
     format!(
         "VARIABLE z\nINSTANCE Shared\n{late}\nI == INSTANCE Shape\nInit == x = 1 /\\ z = 0\n\
          Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
-         ---- MODULE Shape ----\nEXTENDS Naturals\nInit == TRUE\n{module}\n====\n\
+         ---- MODULE Shape ----\nEXTENDS Naturals\n{module}\n{init}====\n\
          ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op"
     )
 }
