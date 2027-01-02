@@ -380,6 +380,15 @@ Temporal properties may be quantified over a constant set (requires `--check-liv
 | ⟨ ⟩ | `<< >>` |
 | ÷ | `\div` |
 | ≜ | `==` |
+| ⊢ | `\|-` |
+| ⊣ | `-\|` |
+| ⊨ | `\|=` |
+| ‖ | `\|\|` |
+| ‼ | `!!` |
+| ⁇ | `??` |
+| … | `...` |
+| ≔ | `:=` |
+| ⩴ | `::=` |
 
 ### Not Supported
 `⟺` and `∖` are rejected, as TLC also rejects them.
