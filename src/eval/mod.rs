@@ -100,8 +100,8 @@ pub(crate) use self::ast_utils::{
 };
 pub(crate) use self::compare::values_equal;
 pub(crate) use self::constant_expressions::{
-    collection_address, is_known_same, keep_constant_expressions, know_expressions, members_with,
-    weak_collection,
+    collection_address, is_known_same, keep_constant_expressions, keep_while_assuming,
+    know_expressions, members_with, weak_collection,
 };
 pub(crate) use self::core::{STACK_GROWTH, STACK_RED_ZONE, held_value, operator_call};
 pub(crate) use self::expansions::{Origin, kept_for_run};
