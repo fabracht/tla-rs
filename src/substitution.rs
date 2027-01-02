@@ -2560,6 +2560,8 @@ fn replaced_instance(instance: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
 }
 
 fn substitute_node(expr: &Expr, subs: &[(Arc<str>, Expr)]) -> Expr {
+    #[cfg(test)]
+    crate::work::count(crate::work::Work::Substitution);
     match expr {
         Expr::Var(name) => {
             for (param, replacement) in subs {

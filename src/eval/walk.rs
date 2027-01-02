@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -556,6 +557,40 @@ fn walk_replacement(
     }
 }
 
+/// Whether the sets are equal, as far as the parts of what is in them tell: a set or a function
+/// that is not listed can be another one for all that is known.
+fn is_surely_equal(left: &BTreeSet<Value>, right: &BTreeSet<Value>) -> bool {
+    crate::lazy_value::without_noting(|| left == right)
+}
+
+/// `body` for each element of `dom` in place of `var`, as `part`, the universal condition they are
+/// of, has them when it was walked with this set.
+fn body_for_each(
+    var: &Arc<str>,
+    dom: BTreeSet<Value>,
+    body: &Expr,
+    part: Option<&Part>,
+) -> Rc<[Expr]> {
+    let is_read = is_read_by_instance(var, body);
+    let items = || -> Rc<[Expr]> {
+        dom.iter()
+            .map(|val| {
+                let subs = [(var.clone(), Expr::Lit(val.clone()))];
+                match is_read {
+                    true => applied(body, &subs),
+                    false => substitute_expr(body, &subs),
+                }
+            })
+            .collect()
+    };
+    let expand = || (!is_read).then(|| Expansion::Elements(Rc::new(dom.clone()), items()));
+    let part = part.filter(|_| !dom.is_empty());
+    match part.and_then(|part| part.expansion(expand)) {
+        Some(Expansion::Elements(kept_for, kept)) if is_surely_equal(&kept_for, &dom) => kept,
+        _ => items(),
+    }
+}
+
 fn walk_inner(
     node: &Expr,
     cont: &Cont<'_>,
@@ -747,20 +782,10 @@ fn walk_inner(
 
         Expr::Forall(var, domain, body) => {
             let dom = eval_elements(domain, env, ctx.defs)?;
-            let is_read = is_read_by_instance(var, body);
-            let items: Vec<Expr> = dom
-                .into_iter()
-                .map(|val| {
-                    let subs = [(var.clone(), Expr::Lit(val))];
-                    match is_read {
-                        true => applied(body, &subs),
-                        false => substitute_expr(body, &subs),
-                    }
-                })
-                .collect();
+            let items = body_for_each(var, dom, body, part);
             if assigns_nothing(node, part, env, ctx, run) {
                 let mut outcome = Ok(());
-                for item in &items {
+                for item in items.iter() {
                     let holds = Cell::new(false);
                     let around = std::mem::replace(&mut run.universals, Universals::Conditions);
                     outcome = walk(item, &Cont::Holds(&holds), env, ctx, run).and(outcome);
