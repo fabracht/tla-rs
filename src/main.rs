@@ -32,6 +32,7 @@ use tla_checker::export::DotMode;
 use tla_checker::interactive::{run_interactive, run_interactive_replay, run_presentation};
 use tla_checker::parser::parse_root;
 use tla_checker::scenario::{execute_scenario_with, format_scenario_result, parse_scenario_for};
+use tla_checker::source::{read_module, read_text};
 
 fn is_likely_subcommand(arg: &str) -> bool {
     ["check", "run", "verify", "parse", "lint", "test"].contains(&arg.to_lowercase().as_str())
@@ -749,7 +750,7 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
                     "--scenario requires a scenario string or @filename",
                 )?;
                 if let Some(filename) = arg.strip_prefix('@') {
-                    match fs::read_to_string(filename) {
+                    match read_text(filename) {
                         Ok(content) => scenario_input = Some(content),
                         Err(e) => {
                             return Err(Failure::usage(format!(
@@ -995,7 +996,7 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
     let spec_path = spec_path.ok_or_else(|| Failure::usage("no spec file provided"))?;
     config.spec_path = Some(PathBuf::from(&spec_path));
 
-    let input = fs::read_to_string(&spec_path).map_err(|e| {
+    let input = read_module(&spec_path).map_err(|e| {
         Failure::new(
             ExitStatus::ErrorSpecParse,
             format!("failed to read {}: {}", spec_path, e),
@@ -1085,7 +1086,7 @@ fn run(args: &[String]) -> Result<ExitCode, Failure> {
     let given_constants: Vec<_> = constants.iter().cloned().chain(swept_first).collect();
     let mut override_constants: Vec<Arc<str>> = Vec::new();
     if let Some(ref cfg_file) = cfg_path {
-        let cfg_input = fs::read_to_string(cfg_file).map_err(|e| {
+        let cfg_input = read_text(cfg_file).map_err(|e| {
             Failure::new(
                 ExitStatus::ErrorConfigParse,
                 format!("failed to read config {}: {}", cfg_file.display(), e),

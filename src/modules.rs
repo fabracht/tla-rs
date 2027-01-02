@@ -147,7 +147,7 @@ struct TrailingFile {
 
 impl TrailingFile {
     fn read(root_path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(root_path).ok()?;
+        let content = crate::source::read_module(root_path).ok()?;
         let modules = crate::lexer::trailing_modules(&content);
         Some(Self { content, modules })
     }
@@ -552,7 +552,7 @@ impl ModuleRegistry {
         }
         let root = root_file(path);
         if root == path {
-            return std::fs::read_to_string(path);
+            return crate::source::read_module(path);
         }
         path.file_stem()
             .and_then(|stem| stem.to_str())
@@ -1544,7 +1544,7 @@ impl ModuleRegistry {
         let root = root_file(base_path);
         let name = match name.split_once('!') {
             Some((outermost, _)) => {
-                let is_root = std::fs::read_to_string(root)
+                let is_root = crate::source::read_module(root)
                     .ok()
                     .and_then(|content| parser::module_name(&content))
                     .is_some_and(|written| *written == *outermost);
@@ -1591,7 +1591,7 @@ impl ModuleRegistry {
     fn replacing_file(&self, name: &str, root: &Path) -> Option<PathBuf> {
         let file = self.module_file(name, root)?;
         let is_other = file == root
-            || std::fs::read_to_string(&file)
+            || crate::source::read_module(&file)
                 .ok()
                 .and_then(|content| parser::module_name(&content))
                 .is_some_and(|written| *written != *name && written.eq_ignore_ascii_case(name));
@@ -1626,7 +1626,7 @@ impl ModuleRegistry {
             return *known;
         }
         let is_replaced = match self.replacing_file(name, root_file(base_path)) {
-            Some(file) => std::fs::read_to_string(file)
+            Some(file) => crate::source::read_module(file)
                 .ok()
                 .and_then(|content| parser::standard_text_imports(name, &content))
                 .is_none_or(|used| used.iter().any(|used| self.is_replaced(used, base_path))),
