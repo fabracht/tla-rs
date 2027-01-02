@@ -35,7 +35,7 @@
 //! function keeps its values at a limited number of points of limited size ([`KeptFunction`]).
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
@@ -43,7 +43,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use super::Definitions;
-use super::ast_utils::{definition, expr_references, visit_subexpressions};
+use super::ast_utils::{definition, expr_references, names_of, visit_subexpressions};
 use super::compare::{mismatch_is_false, value_contains};
 use super::error::Result;
 use super::expansions::{Expansions, Origin, forget_expansions};
@@ -64,11 +64,23 @@ const MADE_MEMBERS: usize = 1 << 20;
 /// one value is used, a power of two ([`Recent`]).
 const RECENT_VALUES: usize = 1 << 16;
 
+/// [`RECENT_VALUES`] while the `ASSUME`s are evaluated, each of which is evaluated once.
+const RECENT_VALUES_OF_ASSUMES: usize = 1 << 10;
+
 /// How many members such a value can have, with those of what it was found for.
 const RECENT_MEMBERS: usize = 1 << 8;
 
+/// How many members the values that take the place of others can have while the `ASSUME`s are
+/// evaluated. Counting them takes time at each change, which a state that a recursive operator
+/// passes on, made again at each step, would not get back.
+const REPLACING_MEMBERS_OF_ASSUMES: usize = 1 << 8;
+
 /// How many times such an expression is looked up before a quarter of them have to find a value.
 const TRIED_LOOKUPS: u32 = 1 << 10;
+
+/// How many parts the expressions and definitions that an expression of an `ASSUME` reaches can
+/// have for each time it was evaluated, for what it reads to be worked out.
+const PARTS_PER_EVALUATION: usize = 1 << 5;
 
 /// How many bytes of a string count as one member for that limit.
 const MEMBER_BYTES: usize = 16;
@@ -139,6 +151,12 @@ impl Constant {
 
 #[derive(Clone, Copy)]
 enum Entry {
+    /// An expression of an `ASSUME` or of what one uses, by how often it was evaluated. Most are
+    /// evaluated once, and working out what one reads takes time in proportion to what it
+    /// reaches, so that waits until it was evaluated often enough ([`PARTS_PER_EVALUATION`]).
+    Unseen {
+        evaluations: usize,
+    },
     Unvisited {
         is_made: bool,
     },
@@ -192,6 +210,10 @@ struct Run {
     alike: HashMap<Fingerprint, Vec<usize>>,
     kept: Vec<usize>,
     recent: Vec<Option<Recent>>,
+    /// How many recent values there can be, a power of two.
+    recent_values: usize,
+    /// How many members the values that take the place of others can have.
+    replacing_members: usize,
     /// What the constants made for the run hold, by address, and its members together.
     held: HashMap<usize, Held, BuildHasherDefault<AddressHasher>>,
     made_members: usize,
@@ -269,14 +291,41 @@ pub(crate) fn keep_constant_expressions<'a>(
     expressions: impl IntoIterator<Item = &'a Expr>,
     defs: &'a Definitions,
 ) -> ConstantExpressions<'a> {
+    let unvisited = Entry::Unvisited { is_made: false };
+    keep_from(unvisited, RECENT_VALUES, MADE_MEMBERS, expressions, defs)
+}
+
+/// [`keep_constant_expressions`] while `assumes` are evaluated. What is kept has the limit of
+/// the expressions made for a run, since each `ASSUME` is evaluated once and its values are of no
+/// use after it.
+pub(crate) fn keep_while_assuming<'a>(
+    assumes: &'a [Expr],
+    defs: &'a Definitions,
+) -> ConstantExpressions<'a> {
+    let unseen = Entry::Unseen { evaluations: 0 };
+    keep_from(
+        unseen,
+        RECENT_VALUES_OF_ASSUMES,
+        REPLACING_MEMBERS_OF_ASSUMES,
+        assumes,
+        defs,
+    )
+}
+
+fn keep_from<'a>(
+    first: Entry,
+    recent_values: usize,
+    replacing_members: usize,
+    expressions: impl IntoIterator<Item = &'a Expr>,
+    defs: &'a Definitions,
+) -> ConstantExpressions<'a> {
     let entries = RefCell::new(HashMap::default());
     let nodes = RefCell::new(HashMap::default());
     let register = |expr: &Expr| {
         visit_subexpressions(expr, &|e| {
             nodes.borrow_mut().insert(address(e), Origin::Written);
             if keeps_its_value(e) {
-                let unvisited = Entry::Unvisited { is_made: false };
-                entries.borrow_mut().insert(address(e), unvisited);
+                entries.borrow_mut().insert(address(e), first);
             }
             false
         });
@@ -295,6 +344,8 @@ pub(crate) fn keep_constant_expressions<'a>(
         alike: HashMap::new(),
         kept: Vec::new(),
         recent: Vec::new(),
+        recent_values,
+        replacing_members,
         held: HashMap::default(),
         made_members: 0,
         refused: VecDeque::new(),
@@ -387,6 +438,21 @@ impl Run {
     fn lookup(&mut self, expr: &Expr, env: &Env, defs: &Definitions) -> Lookup {
         let index = match self.entries.get(&address(expr)) {
             None | Some(Entry::Varies) => return Lookup::Evaluate,
+            Some(&Entry::Unseen { evaluations }) => {
+                let evaluations = evaluations + 1;
+                let next = match evaluations.is_power_of_two()
+                    && evaluations > 1
+                    && reaches_at_most(evaluations * PARTS_PER_EVALUATION, expr, defs)
+                {
+                    true => Entry::Unvisited { is_made: true },
+                    false => Entry::Unseen { evaluations },
+                };
+                self.entries.insert(address(expr), next);
+                match next {
+                    Entry::Unseen { .. } => return Lookup::Evaluate,
+                    _ => return self.lookup(expr, env, defs),
+                }
+            }
             Some(Entry::Constant(index)) => *index,
             Some(&Entry::Recent(index)) => return self.lookup_recent(expr, index, env, defs),
             Some(&Entry::Unvisited { is_made }) => match self.visit(expr, is_made, env, defs) {
@@ -442,7 +508,7 @@ impl Run {
             return Lookup::Evaluate;
         }
         constant.lookups += 1;
-        let place = constant.reads.place(index, env);
+        let place = constant.reads.place(index, env) & (self.recent_values - 1);
         if let Some(Some(recent)) = self.recent.get(place)
             && recent.index == index
             && constant.reads.are_unchanged(&recent.read, env)
@@ -471,7 +537,7 @@ impl Run {
             return;
         }
         if self.recent.is_empty() {
-            self.recent.resize_with(RECENT_VALUES, || None);
+            self.recent.resize_with(self.recent_values, || None);
         }
         self.recent[place] = Some(Recent {
             index,
@@ -551,15 +617,32 @@ impl Run {
         let read = constant.reads.values(env);
         if constant.is_made {
             let replaced = std::mem::take(&mut constant.read);
+            let is_held = |value: &&Value| {
+                held_address(value).is_some_and(|address| self.held.contains_key(&address))
+            };
+            let (held, others): (Vec<&Value>, Vec<&Value>) =
+                read.iter().flatten().partition(is_held);
+            if !self.can_replace(others.iter().copied()) {
+                self.constants[index].read = replaced;
+                return false;
+            }
+            held.iter().for_each(|value| self.hold(value));
             self.release(replaced.iter().flatten());
-            if !self.hold_within_limit(read.iter().flatten()) {
+            if !self.hold_within_limit(others.into_iter()) {
                 replaced.iter().flatten().for_each(|value| self.hold(value));
+                self.release(held.into_iter());
                 self.constants[index].read = replaced;
                 return false;
             }
         }
         self.constants[index].read = read;
         true
+    }
+
+    /// Whether `values` are small enough to take the place of others.
+    fn can_replace<'v>(&self, values: impl Iterator<Item = &'v Value>) -> bool {
+        self.replacing_members >= MADE_MEMBERS
+            || members_with(0, values, self.replacing_members).is_some()
     }
 
     /// Counts `values` for the limit of the expressions made for the run; when that is more than
@@ -603,6 +686,8 @@ impl Run {
         if refused.any(|(known, room)| left <= *room && address == Some(weak_address(known))) {
             return None;
         }
+        #[cfg(test)]
+        tests::count_a_counting();
         let members = members_within(value, left);
         if members.is_none()
             && left > 0
@@ -673,7 +758,12 @@ impl Run {
         self.forget(index);
         if self.constants[index].is_made {
             let has_room = match &known {
-                Known::Value(value) => self.hold_within_limit(std::iter::once(value)),
+                Known::Value(value) => {
+                    let is_held =
+                        held_address(value).is_some_and(|address| self.held.contains_key(&address));
+                    (changes == 0 || is_held || self.can_replace(std::iter::once(value)))
+                        && self.hold_within_limit(std::iter::once(value))
+                }
                 Known::Function(_) => {
                     let has_room = self.made_members + KEPT_POINTS <= MADE_MEMBERS;
                     self.made_members += if has_room { KEPT_POINTS } else { 0 };
@@ -964,7 +1054,8 @@ impl Reads {
             })
     }
 
-    /// Where the value that the constant `index` has in `env` is among the recent ones.
+    /// The hash that tells where the value that the constant `index` has in `env` is among the
+    /// recent ones.
     fn place(&self, index: usize, env: &Env) -> usize {
         let mut hasher = AddressHasher::default();
         hasher.write_usize(index);
@@ -980,7 +1071,7 @@ impl Reads {
                 (None, _) => value.hash(&mut hasher),
             }
         }
-        hasher.finish() as usize & (RECENT_VALUES - 1)
+        hasher.finish() as usize
     }
 
     /// Whether each name read has the definition in `defs` that it had, or none as
@@ -1111,6 +1202,36 @@ fn names_read(body: &Expr, params: &[Arc<str>]) -> Option<BTreeSet<Arc<str>>> {
     });
     let names = read.into_inner().into_iter().chain(called.into_inner());
     (!varies).then(|| names.filter(|name| !params.contains(name)).collect())
+}
+
+/// Whether `expr` and the definitions it reaches have at most `limit` parts, each definition
+/// counted once.
+fn reaches_at_most(limit: usize, expr: &Expr, defs: &Definitions) -> bool {
+    let parts = Cell::new(0);
+    let reached: RefCell<BTreeSet<Arc<str>>> = RefCell::new(BTreeSet::new());
+    let pending: RefCell<Vec<Arc<str>>> = RefCell::new(Vec::new());
+    let is_too_large = |expr: &Expr| {
+        visit_subexpressions(expr, &|part| {
+            parts.set(parts.get() + 1);
+            for name in names_of(part) {
+                if defs.contains_key(name) && reached.borrow_mut().insert(name.clone()) {
+                    pending.borrow_mut().push(name.clone());
+                }
+            }
+            parts.get() > limit
+        })
+    };
+    if is_too_large(expr) {
+        return false;
+    }
+    loop {
+        let Some(name) = pending.borrow_mut().pop() else {
+            return true;
+        };
+        if definition(defs, &name).is_some_and(|found| is_too_large(&found.1)) {
+            return false;
+        }
+    }
 }
 
 /// What evaluating one node reads beyond its subexpressions.
@@ -1293,6 +1414,15 @@ mod tests {
 
     fn powerset(body: Expr) -> Expr {
         Expr::Powerset(Box::new(body))
+    }
+
+    thread_local! {
+        static COUNTINGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts that the members of a collection are counted.
+    pub(super) fn count_a_counting() {
+        COUNTINGS.set(COUNTINGS.get() + 1);
     }
 
     fn numbered(count: &Cell<i64>) -> Result<Value> {
@@ -1703,6 +1833,115 @@ mod tests {
                 });
                 assert!(failed.is_err(), "{failed:?}");
             }
+        });
+    }
+
+    #[test]
+    fn an_assume_works_out_what_an_expression_reads_at_its_second_evaluation() {
+        let assumes = [powerset(var("K"))];
+        let defs = Definitions::new();
+        let count = Cell::new(0);
+        let _run = keep_while_assuming(&assumes, &defs);
+        let evaluate =
+            || constant_value(&assumes[0], &mut Env::new(), &defs, |_| numbered(&count)).unwrap();
+        let constants = || RUN.with_borrow(|run| run.as_ref().unwrap().constants.len());
+        with_state_vars(&[], || {
+            assert_eq!((evaluate(), constants()), (Value::Int(1), 0));
+            assert_eq!((evaluate(), constants()), (Value::Int(2), 1));
+            assert_eq!([evaluate(), evaluate()], [Value::Int(3), Value::Int(3)]);
+        });
+    }
+
+    /// The members of `S` are counted once, however often `p` changes beside it.
+    #[test]
+    fn a_collection_read_with_a_name_that_changes_is_counted_once() {
+        let assumes = [Expr::SetMinus(Box::new(var("S")), Box::new(var("p")))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let mut env = Env::new();
+        env.insert(name("S"), Value::set((0..100).map(Value::Int).collect()));
+        let before = COUNTINGS.get();
+        with_state_vars(&[], || {
+            for point in 0..10 {
+                env.insert(name("p"), Value::Int(point));
+                for _ in 0..3 {
+                    let value = constant_value(&assumes[0], &mut env, &defs, |_| Ok(Value::Int(0)));
+                    assert_eq!(value.unwrap(), Value::Int(0));
+                }
+            }
+        });
+        assert_eq!(COUNTINGS.get() - before, 1);
+    }
+
+    /// The members of a large collection in a record made again for each `p` are not counted for
+    /// each: the expression that reads the record is given up at the first change.
+    #[test]
+    fn a_large_collection_in_what_replaces_another_value_is_not_counted_again() {
+        let assumes = [Expr::SetMinus(Box::new(var("S")), Box::new(var("T")))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let mut env = Env::new();
+        let members = REPLACING_MEMBERS_OF_ASSUMES as i64 + 1;
+        let large = Value::set((0..members).map(Value::Int).collect());
+        let before = COUNTINGS.get();
+        with_state_vars(&[], || {
+            for point in 0..10 {
+                let made = Value::tuple(vec![large.clone(), Value::Int(point)]);
+                env.insert(name("S"), made);
+                for _ in 0..3 {
+                    let value = constant_value(&assumes[0], &mut env, &defs, |_| Ok(Value::Int(0)));
+                    assert_eq!(value.unwrap(), Value::Int(0));
+                }
+            }
+        });
+        assert_eq!(COUNTINGS.get() - before, 1);
+    }
+
+    /// Working out what an expression reads waits until the expression was evaluated in
+    /// proportion to what it reaches, so a chain of definitions takes no time quadratic in its
+    /// length.
+    #[test]
+    fn what_reaches_much_is_looked_into_after_more_evaluations() {
+        let called = name("Called");
+        let assumes = [powerset(Expr::Var(called.clone()))];
+        let large = Expr::SetEnum(vec![var("K"); 3 * PARTS_PER_EVALUATION]);
+        let defs = Definitions::from([(called, (vec![], Arc::new(large)))]);
+        let _run = keep_while_assuming(&assumes, &defs);
+        let constants_after = |evaluations: usize| {
+            for _ in 0..evaluations {
+                let value =
+                    constant_value(&assumes[0], &mut Env::new(), &defs, |_| Ok(Value::Int(0)));
+                assert_eq!(value.unwrap(), Value::Int(0));
+            }
+            RUN.with_borrow(|run| run.as_ref().unwrap().constants.len())
+        };
+        with_state_vars(&[], || {
+            assert_eq!(constants_after(3), 0);
+            assert_eq!(constants_after(1), 1);
+        });
+    }
+
+    #[test]
+    fn what_an_assume_keeps_has_a_limit() {
+        let assumes = [powerset(var("K"))];
+        let defs = Definitions::new();
+        let _run = keep_while_assuming(&assumes, &defs);
+        let large = Value::set((0..=MADE_MEMBERS as i64).map(Value::Int).collect());
+        with_state_vars(&[], || {
+            for _ in 0..5 {
+                let value =
+                    constant_value(&assumes[0], &mut Env::new(), &defs, |_| Ok(large.clone()));
+                assert_eq!(value.unwrap(), large);
+            }
+        });
+        RUN.with_borrow(|run| {
+            let run = run.as_ref().unwrap();
+            assert!(
+                run.constants
+                    .iter()
+                    .all(|constant| constant.known.is_none())
+            );
+            assert_eq!(run.made_members, 0);
         });
     }
 

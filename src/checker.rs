@@ -1471,6 +1471,8 @@ pub fn prepare_spec(
         return Err(PrepareSpecError::MissingConstants(missing));
     }
 
+    let kept =
+        (!spec.assumes.is_empty()).then(|| crate::eval::keep_while_assuming(&spec.assumes, &defs));
     for (idx, assume) in spec.assumes.iter().enumerate() {
         match eval(assume, &mut domains, &defs) {
             Ok(Value::Bool(true)) => {}
@@ -1484,6 +1486,7 @@ pub fn prepare_spec(
             Err(e) => return Err(PrepareSpecError::AssumeError(idx, e)),
         }
     }
+    drop(kept);
 
     Ok((domains, defs))
 }
