@@ -748,19 +748,25 @@ fn walk_inner(
         Expr::Forall(var, domain, body) => {
             let dom = eval_elements(domain, env, ctx.defs)?;
             let is_read = is_read_by_instance(var, body);
-            let items: Vec<Expr> = dom
-                .into_iter()
-                .map(|val| {
-                    let subs = [(var.clone(), Expr::Lit(val))];
-                    match is_read {
-                        true => applied(body, &subs),
-                        false => substitute_expr(body, &subs),
-                    }
-                })
-                .collect();
+            let items = || -> Rc<[Expr]> {
+                dom.iter()
+                    .map(|val| {
+                        let subs = [(var.clone(), Expr::Lit(val.clone()))];
+                        match is_read {
+                            true => applied(body, &subs),
+                            false => substitute_expr(body, &subs),
+                        }
+                    })
+                    .collect()
+            };
+            let expand = || (!is_read).then(|| Expansion::Elements(Rc::new(dom.clone()), items()));
+            let items = match part.and_then(|part| part.expansion(expand)) {
+                Some(Expansion::Elements(kept_for, kept)) if *kept_for == dom => kept,
+                _ => items(),
+            };
             if assigns_nothing(node, part, env, ctx, run) {
                 let mut outcome = Ok(());
-                for item in &items {
+                for item in items.iter() {
                     let holds = Cell::new(false);
                     let around = std::mem::replace(&mut run.universals, Universals::Conditions);
                     outcome = walk(item, &Cont::Holds(&holds), env, ctx, run).and(outcome);

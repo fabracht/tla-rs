@@ -13,7 +13,7 @@
 //! properties to [`COPIED_NODES`]; beyond them the walker works as it does without this.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::Definitions;
 use super::ast_utils::{expr_references, visit_subexpressions};
 use super::constant_expressions::{AddressHasher, address, know_expressions};
-use crate::ast::Expr;
+use crate::ast::{Expr, Value};
 
 /// How many nodes the expressions made for a run may have together, a definition in a scope
 /// counted as one.
@@ -57,6 +57,8 @@ pub(super) struct NamedDisjunct {
 pub(super) enum Expansion {
     Body(Rc<Expr>),
     Conjuncts(Rc<[Expr]>),
+    /// The body of a `\A` for each element of the set, which is the one it was first walked with.
+    Elements(Rc<BTreeSet<Value>>, Rc<[Expr]>),
     Disjuncts(Rc<[NamedDisjunct]>),
     Scope(Rc<Definitions>),
 }
@@ -262,7 +264,9 @@ fn keep(expansion: &Expansion, origin: Origin) -> bool {
     };
     let expressions: Vec<(&Expr, Origin)> = match expansion {
         Expansion::Body(body) => vec![(body, made)],
-        Expansion::Conjuncts(conjuncts) => conjuncts.iter().map(|part| (part, made)).collect(),
+        Expansion::Conjuncts(conjuncts) | Expansion::Elements(_, conjuncts) => {
+            conjuncts.iter().map(|part| (part, made)).collect()
+        }
         Expansion::Disjuncts(disjuncts) => disjuncts
             .iter()
             .map(|named| {
@@ -320,8 +324,6 @@ fn keep_expressions(expansion: &Expansion, expressions: &[(&Expr, Origin)], made
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::Value;
-
     use super::super::constant_expressions::keep_constant_expressions;
     use super::*;
 
