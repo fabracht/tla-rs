@@ -940,7 +940,7 @@ pub(crate) fn reaches_primed(body: &Expr, params: &[Arc<str>], defs: &Definition
 }
 
 /// Whether a `LET` binding `name` to `binding` in `body` must be substituted
-/// rather than bound to the value of `binding`: the run has instances, `binding`
+/// rather than bound to the value of `binding`: the run has instances and variables, `binding`
 /// may read a state variable and `body` lets `name` reach what a step may prime
 /// ([`reaches_primed`]).
 pub(crate) fn let_reaches_primed(
@@ -955,8 +955,14 @@ pub(crate) fn let_reaches_primed(
             None => true,
         })
     };
+    let has_variables = || {
+        super::global_state::with_state_vars_in_scope(|vars| {
+            vars.is_none_or(|vars| !vars.is_empty())
+        })
+    };
     let search = || reaches_primed(body, std::slice::from_ref(name), defs);
     super::global_state::instances_loaded()
+        && has_variables()
         && match super::expansions::part_of(body, defs) {
             Some(part) => part.reaches_primed(name, search) && reads_state(),
             None => reads_state() && search(),
@@ -3890,6 +3896,27 @@ mod prime_search_tests {
                 Box::new(Expr::FnCall(operator(level), vec![argument])),
             )
         })
+    }
+
+    /// `LET n == TLCGet(1) IN n'` in a run with an instance and the variables `vars`.
+    fn let_is_substituted(vars: &[Arc<str>]) -> bool {
+        use crate::eval::global_state::{set_resolved_instances, with_state_vars};
+        let instance = (Arc::from("I"), Definitions::new());
+        set_resolved_instances(std::collections::BTreeMap::from([instance]));
+        let name: Arc<str> = Arc::from("n");
+        let binding = Expr::TLCGet(Box::new(Expr::Lit(Value::Int(1))));
+        let body = Expr::Prime(name.clone());
+        let found = with_state_vars(vars, || {
+            let_reaches_primed(&name, &binding, &body, &Definitions::new())
+        });
+        set_resolved_instances(std::collections::BTreeMap::new());
+        found
+    }
+
+    #[test]
+    fn a_let_of_a_run_without_variables_is_bound_to_its_value() {
+        assert!(let_is_substituted(&[Arc::from("x")]));
+        assert!(!let_is_substituted(&[]));
     }
 
     #[test]

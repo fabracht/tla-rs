@@ -330,3 +330,18 @@ Given == Total(Adds) < 20";
         assert!(text.contains(expected), "{directive}: {text}");
     }
 }
+
+/// `Edges` is the same set for each of the 20,000 nodes of an `ASSUME`. Made again for each, it
+/// takes minutes.
+#[test]
+fn an_assume_makes_a_set_it_uses_for_each_element_once() {
+    let header = "EXTENDS Integers, TLC\n";
+    let definitions = r"Nodes == 1..20000
+Edges == {<<n, (n * 2) % 20001>> : n \in Nodes} \cup {<<n, (n * 3) % 20001>> : n \in Nodes}
+HasBoth(E, n) == \A k \in {2, 3} : \E e \in {<<n, (n * k) % 20001>>, <<n, 0>>} : e \in E
+ASSUME \A n \in Nodes : HasBoth(Edges, n)";
+    let started = std::time::Instant::now();
+    let (code, text) = run_with("assumed_edges", header, definitions, "");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(started.elapsed().as_secs() < 60, "{text}");
+}
