@@ -58,6 +58,9 @@ pub struct AbstractState {
     pub constants: Vec<Arc<str>>,
     /// The constants with parameters.
     pub operators: Vec<Arc<str>>,
+    /// The definitions of the spec that the cfg puts in place of one that the module uses. Those
+    /// that a nested module uses are in `around`.
+    pub replacements: Vec<Arc<str>>,
     /// What a nested module uses of the modules around it: variables, constants, definitions and
     /// operators of instances. The variables that these read are the ones that it sees there.
     pub around: Vec<Expr>,
@@ -73,11 +76,13 @@ pub(crate) fn abstract_predicates(definitions: &Definitions) -> Vec<Arc<str>> {
 }
 
 /// The state of an abstract `module` whose `Init` and `Next` use `used`: the variables it declares,
-/// the constants it declares that are used, and what is used around it.
+/// the constants it declares that are used, the replacements by the cfg that are used, and what is
+/// used around it.
 pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractState {
     let scope = module.nested.as_ref();
     let is_own = |name: &Arc<str>| scope.is_none_or(|scope| !scope.captured.contains(name));
     let mut constants = Vec::new();
+    let mut replacements = Vec::new();
     let mut around = Vec::new();
     for used in used {
         let declares = |names: &[Arc<str>]| {
@@ -85,8 +90,12 @@ pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractStat
         };
         if declares(&module.constants) {
             constants.push(used.name);
-        } else if scope.is_some() && !declares(&module.vars) {
+        } else if declares(&module.vars) {
+            continue;
+        } else if scope.is_some() {
             around.push(used.expr());
+        } else {
+            replacements.push(used.name);
         }
     }
     let (operators, constants) = constants.into_iter().partition(|name| {
@@ -97,6 +106,7 @@ pub(crate) fn abstract_state(module: &Spec, used: BTreeSet<Use>) -> AbstractStat
         variables: variables.cloned().collect(),
         constants,
         operators,
+        replacements,
         around,
     }
 }
@@ -134,7 +144,8 @@ fn select_op(
 /// substitution (abstract `v` ← concrete `v`), and a stutter must hold the whole
 /// abstract image fixed, so those implicit identity mappings must be compared too.
 /// `constants` are those for which the instance has an expression that can change. One counts in
-/// a step that changes what its expression reads.
+/// a step that changes what its expression reads, and so does a definition that the cfg puts in
+/// place of one that the abstract module uses.
 pub struct RefinementSpec {
     alias: Arc<str>,
     init_name: Arc<str>,
@@ -143,9 +154,11 @@ pub struct RefinementSpec {
     constants: Vec<ChangingConstant>,
 }
 
-/// A constant of the abstract module that the instance gives an expression that can change.
+/// A constant of the abstract module that the instance gives an expression that can change, or a
+/// definition that can change and replaces one of the module.
 struct ChangingConstant {
     name: Arc<str>,
+    is_replacement: bool,
     /// `None` for one with parameters, which has no value to compare.
     given: Option<Expr>,
     reads: StateReads,
@@ -191,11 +204,11 @@ impl RefinementSpec {
                 .find(|(target, _)| target == name);
             with.map_or_else(|| Expr::Var(name.clone()), |(_, expr)| expr.clone())
         };
-        let changing = |name: &Arc<str>, has_value: bool| {
-            let expr = given(name);
+        let changing = |name: &Arc<str>, expr: Expr, has_value: bool, is_replacement: bool| {
             let reads = state_reads(&expr, &spec.vars, defs)?;
             Some(ChangingConstant {
                 name: name.clone(),
+                is_replacement,
                 given: has_value.then_some(expr),
                 reads,
             })
@@ -206,8 +219,17 @@ impl RefinementSpec {
             .filter_map(|used| state_reads(&used, &spec.vars, defs))
             .flat_map(|reads| reads.variables)
             .collect();
-        let constants = state.constants.iter().map(|name| (name, true));
-        let operators = state.operators.iter().map(|name| (name, false));
+        let constants = (state.constants.iter())
+            .filter_map(|name| changing(name, given(name), true, false))
+            .chain(
+                (state.operators.iter())
+                    .filter_map(|name| changing(name, given(name), false, false)),
+            )
+            .chain((state.replacements.iter()).filter_map(|name| {
+                let has_value = defs.get(name).is_none_or(|(params, _)| params.is_empty());
+                changing(name, Expr::Var(name.clone()), has_value, true)
+            }))
+            .collect();
 
         Ok(Self {
             alias: alias.clone(),
@@ -219,10 +241,7 @@ impl RefinementSpec {
                 .map(given)
                 .chain(read_around.into_iter().map(Expr::Var))
                 .collect(),
-            constants: constants
-                .chain(operators)
-                .filter_map(|(name, has_value)| changing(name, has_value))
-                .collect(),
+            constants,
         })
     }
 
@@ -332,19 +351,28 @@ impl RefinementSpec {
                 Some(Ok(true)) => continue,
                 Some(Ok(false)) => return Ok(false),
                 Some(Err(error)) if !constant.reads.next_state => error,
-                Some(Err(_)) | None => self.cannot_tell(&constant.name),
+                Some(Err(_)) | None => self.cannot_tell(constant),
             };
             undecided = undecided.or(Some(error));
         }
         undecided.map_or(Ok(true), Err)
     }
 
-    fn cannot_tell(&self, constant: &Arc<str>) -> EvalError {
-        let constant = crate::ast::written_name(constant);
+    fn cannot_tell(&self, constant: &ChangingConstant) -> EvalError {
+        let name = crate::ast::written_name(&constant.name);
+        let changed = match constant.is_replacement {
+            true => format!(
+                "`{name}`, which the cfg puts in place of a definition that the abstract module \
+                 uses, and which has parameters or is primed, and reads the state"
+            ),
+            false => format!(
+                "the constant `{name}` of the abstract module, for which the instance has an \
+                 operator or a primed expression that reads the state"
+            ),
+        };
         EvalError::domain_error(format!(
             "--check-refinement: cannot tell whether a step that is not one of `{}!{}` changes \
-             the constant `{constant}` of the abstract module, for which the instance has an \
-             operator or a primed expression that reads the state",
+             {changed}",
             self.alias, self.next_name
         ))
     }

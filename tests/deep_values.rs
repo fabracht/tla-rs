@@ -988,6 +988,99 @@ fn a_nested_abstract_module_uses_what_a_replacement_reads() {
     }
 }
 
+/// A definition of the spec that the cfg puts in place of one that the abstract module uses can
+/// change in a step, which is then not a stuttering one (#923).
+#[test]
+fn a_step_changes_what_replaces_a_definition_of_the_abstract_module() {
+    for (name, late, module, cfg, expected) in [
+        (
+            "shared",
+            "Late == z + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "own",
+            "Late == z + 5",
+            "Own == 1\nNext == Own = 99",
+            "Own <- [Shape] Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "through_an_instance",
+            "Late == z + 5",
+            "J == INSTANCE Shared\nNext == J!Twice = 99",
+            "Op <- [Shared] Late",
+            PROPERTY_VIOLATED,
+        ),
+        (
+            "kept",
+            "Late == x + 5",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "same_value",
+            "Late == z \\div 2",
+            "INSTANCE Shared\nNext == Op = 99",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "not_used",
+            "Late == z + 5",
+            "INSTANCE Shared\nNext == FALSE",
+            "Op <- Late",
+            HOLDS,
+        ),
+        (
+            "parameter_kept",
+            "LateOf(a) == a + x",
+            "INSTANCE Shared\nNext == Of(1) = 99",
+            "Of <- LateOf",
+            HOLDS,
+        ),
+    ] {
+        let body = replaced_in_shape(late, module);
+        for engine in ENGINES {
+            let name = format!("replaced_{name}");
+            let args = ["--check-refinement", "I"];
+            let (code, text) = run_with(&format!("CONSTANT {cfg}"), &name, engine, &body, &args);
+            assert_eq!(code, Some(expected), "{name} {engine}: {text}");
+        }
+    }
+}
+
+/// Whether the values of an operator change cannot be told, which is an error.
+#[test]
+fn a_replacement_with_parameters_that_may_change_is_an_error() {
+    let body = replaced_in_shape("LateOf(a) == a + z", "INSTANCE Shared\nNext == Of(1) = 99");
+    for engine in ENGINES {
+        let args = ["--check-refinement", "I"];
+        let cfg = "CONSTANT Of <- LateOf";
+        let (code, text) = run_with(cfg, "replaced_operator", engine, &body, &args);
+        assert!(
+            !matches!(code, Some(HOLDS | PROPERTY_VIOLATED)),
+            "{engine}: {text}"
+        );
+        let message = "changes `LateOf`, which the cfg puts in place of a definition";
+        assert!(text.contains(message), "{engine}: {text}");
+    }
+}
+
+/// A spec that keeps `x` and changes `z`, with the definition `late` and an instance `I` of the
+/// abstract `module`, which has `Op`, `Of` and `Twice` of a module that the spec has too.
+fn replaced_in_shape(late: &str, module: &str) -> String {
+    format!(
+        "VARIABLE z\nINSTANCE Shared\n{late}\nI == INSTANCE Shape\nInit == x = 1 /\\ z = 0\n\
+         Next == x' = x /\\ z' = 1 - z\nInv == TRUE\n====\n\
+         ---- MODULE Shape ----\nEXTENDS Naturals\nInit == TRUE\n{module}\n====\n\
+         ---- MODULE Shared ----\nEXTENDS Naturals\nOp == 1\nOf(a) == a\nTwice == 2 * Op"
+    )
+}
+
 /// A definition around a nested abstract module is no constant of it: the variables that the
 /// definition reads count, however the module around has it and whatever kind it is.
 #[test]
