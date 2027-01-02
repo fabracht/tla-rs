@@ -1020,7 +1020,7 @@ pub fn override_operators(
             .retain(|module| crate::parser::replacement_in(scoped, module).is_none());
         scoped.push(replacement);
     }
-    let copied_targets = separate_targets(&spec, &mut view, &mut overrides);
+    let copied_targets = separate_targets(&spec, source, &view, &mut overrides);
     let has_scoped = overrides
         .values()
         .flatten()
@@ -1107,25 +1107,26 @@ fn show_replacements(overridden: &mut Spec) {
     }
 }
 
-/// Points each of `overrides` whose uses are in a module where the target's name
-/// means something else at a copy of the target, which is the one the root sees:
-/// the module would take the name for its own. In a
-/// specification with a side effect every target without parameters is copied: TLC
-/// walks it as it is written where it replaces another, and uses its value elsewhere.
+/// Points each of `overrides` at a copy of its target, which is the one the root sees, when the
+/// target's name is written anywhere but in its definition: where the replaced one is used, the
+/// name can be that of another definition, a constant, a variable, a parameter or a bound name.
+/// In a specification with a side effect every target without parameters is copied: TLC walks it
+/// as it is written where it replaces another, and uses its value elsewhere.
 /// Returns the targets to copy.
 fn separate_targets(
     spec: &Spec,
-    view: &mut ModuleView,
+    source: &str,
+    view: &ModuleView,
     overrides: &mut crate::parser::OperatorOverrides,
 ) -> BTreeSet<Arc<str>> {
+    let repeated = view.repeated_names(source);
     let mut copied = BTreeSet::new();
     for replaced in overrides.values_mut().flatten() {
         let target = replaced.target.clone();
         let is_walked = spec.has_side_effect()
             && (spec.definitions.get(&target)).is_some_and(|(params, _)| params.is_empty());
-        if is_walked
-            || spec.definitions.contains_key(&target) && view.sees_other(&replaced.users, &target)
-        {
+        let is_repeated = (repeated.as_ref()).is_none_or(|repeated| repeated.contains(&target));
+        if is_walked || is_repeated && spec.definitions.contains_key(&target) {
             replaced.target = target_copy_name(&target);
             copied.insert(target);
         }
@@ -1486,21 +1487,28 @@ impl<'a> ModuleView<'a> {
         false
     }
 
-    /// Whether `name` means something else in one of `modules` than in the root module: another
-    /// definition, a constant or a variable.
-    fn sees_other(&mut self, modules: &BTreeSet<Arc<str>>, name: &str) -> bool {
-        let home = self.root_home(name);
+    /// The names that `source`, the text of the root module, and those of the modules of the spec
+    /// have more than once together, or `None` when one cannot be read.
+    fn repeated_names(&self, source: &str) -> Option<BTreeSet<Arc<str>>> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(loaded) = &mut self.modules {
-            return modules
-                .iter()
-                .filter(|module| self.root_name.as_ref() != Some(module))
-                .any(|module| {
-                    let seen = loaded.home_seen_by(module, name);
-                    seen.is_some() && seen != home || loaded.declares(module, name)
-                });
+        let texts = match &self.modules {
+            Some(modules) => modules.texts()?,
+            None => Vec::new(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let texts: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut repeated = BTreeSet::new();
+        for text in std::iter::once(source).chain(texts.iter().map(String::as_str)) {
+            for token in crate::lexer::Lexer::new(text).tokenize().ok()? {
+                if let crate::lexer::Token::Ident(name) = token
+                    && !seen.insert(name.clone())
+                {
+                    repeated.insert(name);
+                }
+            }
         }
-        false
+        Some(repeated)
     }
 
     /// The definitions of `name` that `module` reaches, nearest first, per

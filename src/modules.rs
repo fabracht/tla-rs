@@ -3029,6 +3029,18 @@ impl SpecModules {
         self.modules.iter().any(|known| known.as_ref() == module)
     }
 
+    /// The texts of the files that the modules other than the standard ones are read from, without
+    /// that of the root module, or `None` when one cannot be read.
+    pub(crate) fn texts(&self) -> Option<Vec<String>> {
+        let is_read = |module: &&Arc<str>| !self.registry.is_standard(module, &self.spec_path);
+        let files = (self.modules.iter().filter(is_read))
+            .map(|module| self.registry.find_module(module, &self.spec_path).ok())
+            .collect::<Option<BTreeSet<PathBuf>>>()?;
+        (files.iter().filter(|file| **file != self.spec_path))
+            .map(|file| self.registry.module_source(file).ok())
+            .collect()
+    }
+
     /// The place of `module` in the order SANY processes the modules.
     pub(crate) fn rank(&self, module: &str) -> Option<usize> {
         self.modules
@@ -3084,7 +3096,7 @@ impl SpecModules {
     /// itself when it defines `name` or has a copy of its own, else the one it extends
     /// or instances without a name. `None` for the built-in operator of a standard
     /// module, and when `module` sees no definition.
-    pub(crate) fn home_seen_by(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
+    fn home_seen_by(&mut self, module: &str, name: &str) -> Option<Arc<str>> {
         let loaded = self.load(module)?;
         if loaded.definitions.contains_key(name) {
             return Some(Arc::from(module));
@@ -3093,26 +3105,6 @@ impl SpecModules {
         let visiting = &mut vec![Arc::from(module)];
         self.imported_home(&Arc::from(module), &extends, &instances, name, visiting)
             .and_then(HeldDefinition::spec_module)
-    }
-
-    /// Whether `name` is a constant or a variable of `module`, or of one that it extends.
-    pub(crate) fn declares(&mut self, module: &Arc<str>, name: &str) -> bool {
-        let mut pending = vec![module.clone()];
-        let mut seen = BTreeSet::new();
-        while let Some(module) = pending.pop() {
-            if !seen.insert(module.clone()) {
-                continue;
-            }
-            let Some(loaded) = self.load(&module) else {
-                continue;
-            };
-            let mut declared = loaded.constants.iter().chain(&loaded.vars);
-            if declared.any(|declared| declared.as_ref() == name) {
-                return true;
-            }
-            pending.extend(loaded.extends.iter().cloned());
-        }
-        false
     }
 
     /// [`Self::home_seen_by`] for the root module `root`, named `root_name`.

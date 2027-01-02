@@ -303,11 +303,12 @@ Inv == TRUE";
     assert_run("uses_imported", &files, "E <- D", HOLDS, shown);
 }
 
-/// The replacement of `Op` is the `Late` of the root, also in a module in which that name is a
-/// constant or a variable (#950).
+/// The replacement of `Op` is the `Late` of the root, also where a module on the way to the use
+/// gives that name to a constant, a variable or a parameter (#950).
 #[test]
 fn a_replacement_is_not_taken_for_a_name_that_a_module_declares() {
     let base = ("Base", "Op == 1\nOf(a) == a");
+    let uses = ("Uses", "EXTENDS Base\nFirst == Op\nSecond == Of(1)");
     let declares = ("Declares", "CONSTANT Late\nVARIABLE LateOf");
     for (name, abstract_module, others, instance) in [
         (
@@ -335,6 +336,24 @@ fn a_replacement_is_not_taken_for_a_name_that_a_module_declares() {
                 "Leaf",
                 "EXTENDS Base\nCONSTANT Late\nV == <<Op, Of(1), Late>>",
             )],
+            "INSTANCE Abstract",
+        ),
+        (
+            "with_parameters",
+            "CONSTANT Late\nJ(p) == INSTANCE Uses\nV == <<J(5)!First, J(5)!Second, Late>>",
+            vec![uses],
+            "INSTANCE Abstract WITH Late <- 3",
+        ),
+        (
+            "parameter",
+            "J(Late) == INSTANCE Uses\nV == <<J(5)!First, J(5)!Second, 3>>",
+            vec![uses],
+            "INSTANCE Abstract",
+        ),
+        (
+            "parameter_of_a_let",
+            "V == LET J(Late) == INSTANCE Uses IN <<J(5)!First, J(5)!Second, 3>>",
+            vec![uses],
             "INSTANCE Abstract",
         ),
     ] {
