@@ -163,6 +163,52 @@ fn an_instance_of_a_let_of_an_unrelated_module_stays() {
     }
 }
 
+/// A name that the module of the imported instance has, but that is not reached through an
+/// instance of it, is no reason to refuse the one of a `LET` that has it too.
+#[test]
+fn a_name_that_the_first_instance_does_not_show_is_taken_from_that_of_a_let() {
+    let local = "LOCAL INSTANCE Sequences\nCONSTANT c\nValue == c";
+    for (name, given, other, used, expected) in [
+        (
+            "LetLocalStandard",
+            local,
+            "EXTENDS Sequences\nCONSTANT c\nPair == c",
+            "I!Len(<<4, 5>>)",
+            "2",
+        ),
+        (
+            "LetLocalFile",
+            "LOCAL INSTANCE Shared\nCONSTANT c\nValue == c",
+            "EXTENDS Shared\nCONSTANT c\nPair == c",
+            "I!Both(4)",
+            "<<4, 4>>",
+        ),
+        (
+            "LetConstant",
+            "CONSTANTS c, Pair\nValue == c",
+            "CONSTANT c\nPair == <<c, 9>>",
+            "I!Pair",
+            "<<2, 9>>",
+        ),
+    ] {
+        let first = match name {
+            "LetConstant" => "I == INSTANCE Given WITH c <- 1, Pair <- 3",
+            _ => ONE.1,
+        };
+        assert_value(
+            name,
+            &format!("EXTENDS A\nVARIABLE x\nV == LET I == INSTANCE Other WITH c <- 2 IN {used}"),
+            &[
+                ("Given", given),
+                ("Shared", "Both(a) == <<a, a>>"),
+                ("A", first),
+                ("Other", other),
+            ],
+            expected,
+        );
+    }
+}
+
 /// The instances nested in the one of a `LET` are reached through the first one too.
 #[test]
 fn an_instance_nested_in_that_of_a_let_is_reached_through_the_first() {

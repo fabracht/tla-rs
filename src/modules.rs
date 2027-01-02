@@ -898,6 +898,7 @@ impl ModuleRegistry {
         let mut kept = Vec::new();
         let mut repeated_in_let = Vec::new();
         let instances = std::mem::take(&mut spec.instances);
+        let uses = std::cell::OnceCell::new();
         for inst in instances.iter().cloned() {
             let Some(alias) = &inst.alias else {
                 let shown = self.exported_names(&inst.module_name, base_path);
@@ -927,7 +928,8 @@ impl ModuleRegistry {
                 && first.module_name != inst.module_name
                 && !self.shows_one_of(
                     &first.module_name,
-                    &used_through(alias, spec, &instances),
+                    uses.get_or_init(|| uses_through_instances(spec, &instances))
+                        .get(alias.as_ref()),
                     base_path,
                 )
             {
@@ -954,23 +956,24 @@ impl ModuleRegistry {
         Ok(warnings)
     }
 
-    /// Whether an instance of `module` shows one of `names`.
+    /// Whether an instance of `module` shows one of `names`: an operator or an instance, of its
+    /// own or imported, and not one that is `LOCAL`.
     fn shows_one_of(
         &mut self,
         module: &Arc<str>,
-        names: &BTreeSet<Arc<str>>,
+        names: Option<&BTreeSet<Arc<str>>>,
         base_path: &Path,
     ) -> bool {
-        let shown = self.exported_names(module, base_path);
-        if names.iter().any(|name| shown.contains(name)) {
-            return true;
-        }
-        let Ok(loaded) = self.load(module, base_path).cloned() else {
+        let Some(names) = names else {
             return false;
         };
-        names
-            .iter()
-            .any(|name| self.imports(&loaded, name, base_path))
+        let shown = self.exported_names(module, base_path);
+        let symbols = self.shown_symbols(module, base_path);
+        names.iter().any(|name| {
+            shown.definitions.contains(name)
+                || declares_instance(&shown.instances, name)
+                || symbols.contains_key(name)
+        })
     }
 
     /// The instance `inst` and those nested in it, each by the path that the parser gives it and by
@@ -5887,27 +5890,44 @@ fn imported_definitions<'a>(
         .collect()
 }
 
-/// The names that `module`, which has `instances`, uses through the one called `alias`: operators
-/// of it and instances nested in it.
-fn used_through(alias: &str, module: &Spec, instances: &[InstanceDecl]) -> BTreeSet<Arc<str>> {
+/// The names that `module`, which has `instances`, uses through each of them, by its alias:
+/// operators of it and instances nested in it.
+fn uses_through_instances(
+    module: &Spec,
+    instances: &[InstanceDecl],
+) -> BTreeMap<Arc<str>, BTreeSet<Arc<str>>> {
     let mut module = module.clone();
     let checked = crate::primed_bindings::checked_expressions(&mut module);
     let checked: Vec<Expr> = checked.into_iter().map(|(_, expr)| expr.clone()).collect();
     let given = instances.iter().flat_map(|inst| &inst.substitutions);
     let definitions = module.definitions.values();
-    (definitions.map(|(_, body)| body.as_ref()))
+    let aliases: BTreeSet<&str> = instances
+        .iter()
+        .filter_map(|inst| inst.alias.as_deref())
+        .collect();
+    let used = (definitions.map(|(_, body)| body.as_ref()))
         .chain(given.map(|(_, expr)| expr))
         .chain(&checked)
         .chain(&module.assumes)
-        .flat_map(|expr| crate::eval::free_uses(expr, &[]))
-        .filter_map(|used| {
-            let nested = used.instance.as_deref()?.strip_prefix(alias)?;
-            match nested.strip_prefix('!') {
-                Some(path) => path.split('!').next().map(Arc::from),
-                None => nested.is_empty().then_some(used.name),
-            }
-        })
-        .collect()
+        .flat_map(|expr| crate::eval::free_uses(expr, &[]));
+    let mut uses: BTreeMap<Arc<str>, BTreeSet<Arc<str>>> = BTreeMap::new();
+    for used in used {
+        let Some(path) = used.instance else {
+            continue;
+        };
+        let ends = path.match_indices('!').map(|(end, _)| end);
+        for end in ends.chain([path.len()]) {
+            let Some(alias) = aliases.get(&path[..end]) else {
+                continue;
+            };
+            let name = match path[end..].strip_prefix('!') {
+                Some(nested) => nested.split('!').next().map(Arc::from),
+                None => Some(used.name.clone()),
+            };
+            uses.entry(Arc::from(*alias)).or_default().extend(name);
+        }
+    }
+    uses
 }
 
 /// Applies `renamings` to what `module` defines, assumes, checks and substitutes.
